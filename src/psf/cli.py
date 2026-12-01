@@ -360,6 +360,35 @@ def cmd_cancel(args) -> int:
     return 0
 
 
+def cmd_handoff(args) -> int:
+    """Retry the handoff commit for an item blocked by handoff:commit_failed (or left in HANDOFF)."""
+    from .foreman import commit_handoff
+    from .workspace import Workspace
+
+    _, log, wf = _load(args)
+    w = wf.fold(args.work_id)
+    if w.state == "BLOCKED" and w.blocked_from == "HANDOFF":
+        w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
+    if w.state != "HANDOFF":
+        print(f"{w.id} is {w.state}; handoff needs HANDOFF or BLOCKED from HANDOFF", file=sys.stderr)
+        return 2
+    repo = Path.cwd()
+    path = repo / ".psf" / "worktrees" / w.id
+    if not path.exists():
+        print(f"no worktree at {path}", file=sys.stderr)
+        return 2
+    ws = Workspace(path, is_temp=False, branch=f"psf/{w.id}", repo=repo)
+    findings: list[str] = []
+    w = commit_handoff(wf, w, ws, w.goal, findings)
+    if w.state != "HANDOFF":
+        print(f"{w.id}  {w.state}\n  BLOCKED: {findings[0]}", file=sys.stderr)
+        return 3
+    log.append("HandoffProduced", {"diff": ws.diff()[:16000]}, actor="owner", work_id=w.id)
+    w = wf.finish(w)
+    print(f"{w.id}  {w.state}  committed on psf/{w.id}")
+    return 0
+
+
 def cmd_unblock(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
@@ -887,6 +916,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("work_id")
     s.add_argument("--reason", default="")
     s.set_defaults(func=cmd_cancel)
+
+    s = sub.add_parser("handoff", help="retry the handoff commit of a HANDOFF item (or one blocked by a failed commit), then finish it")
+    s.add_argument("work_id")
+    s.set_defaults(func=cmd_handoff)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")
     s.add_argument("work_id")

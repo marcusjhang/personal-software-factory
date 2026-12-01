@@ -179,16 +179,7 @@ class Foreman:
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()
             if commit and use_git and work.state == "HANDOFF":
-                ok_commit, detail = ws.commit(f"psf {work.id}: {goal}"[:200])
-                if ok_commit:
-                    self.wf.log.append("HandoffCommitted", {"sha": detail, "branch": ws.branch,
-                                                            "empty": not detail},
-                                       actor="foreman", work_id=work.id)
-                else:
-                    # A failed commit must stop the run and keep the worktree as it is.
-                    findings.append(f"handoff commit failed; worktree kept at {ws.path}: {detail}")
-                    work = self.wf.transition(work, "BLOCKED", actor="foreman",
-                                              reason=f"handoff:commit_failed: {detail}"[:500])
+                work = commit_handoff(self.wf, work, ws, goal, findings)
         finally:
             if not use_git:
                 ws.cleanup()
@@ -241,3 +232,20 @@ class Foreman:
                                {"reason": d.reason}, actor="supervisor", work_id=work.id)
             work = self.wf.transition(work, "BLOCKED", actor="supervisor", reason=f"supervisor:{d.reason}")
         return work, findings
+
+
+def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
+                   findings: list[str] | None = None) -> WorkItem:
+    """Commit a HANDOFF item's worktree. Success logs HandoffCommitted; failure moves
+    the item to BLOCKED (reason ``handoff:commit_failed``) and keeps the worktree."""
+    ok_commit, detail = ws.commit(f"psf {work.id}: {goal}"[:200])
+    if ok_commit:
+        wf.log.append("HandoffCommitted", {"sha": detail, "branch": ws.branch, "empty": not detail,
+                                           "dirty_after": ws.dirty()},
+                      actor="foreman", work_id=work.id)
+        return work
+    msg = f"handoff commit failed; worktree kept at {ws.path}: {detail}"
+    if findings is not None:
+        findings.append(msg)
+    return wf.transition(work, "BLOCKED", actor="foreman",
+                         reason=f"handoff:commit_failed: {detail}"[:500])

@@ -120,3 +120,75 @@ def test_commit_nothing_to_commit_is_not_failure(tmp_path):
     repo = _repo(tmp_path)
     ws = Workspace.create("W-e", repo=repo, use_git=True)
     assert ws.commit("nothing") == (True, "")
+
+
+def test_secret_files_are_refused_and_unstaged(tmp_path):
+    repo = _repo(tmp_path)
+    ws = Workspace.create("W-s", repo=repo, use_git=True)
+    (ws.path / ".env").write_text("SECRET=1")
+    (ws.path / ".env.example").write_text("SECRET=")
+    (ws.path / "f.txt").write_text("f")
+    ok, err = ws.commit("m")
+    assert not ok and ".env" in err and ".env.example" not in err
+    assert _git(ws.path, "diff", "--cached", "--name-only") == ""  # staging undone
+    assert (ws.path / "f.txt").exists() and _git(ws.path, "rev-parse", "HEAD") == _git(repo, "rev-parse", "main")
+
+
+def test_hung_hook_times_out_to_failure(tmp_path, monkeypatch):
+    import psf.workspace as wsmod
+    monkeypatch.setattr(wsmod, "COMMIT_TIMEOUT_SECONDS", 1)
+    repo = _repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nsleep 5\n")
+    hook.chmod(0o755)
+    ws = Workspace.create("W-t", repo=repo, use_git=True)
+    (ws.path / "f.txt").write_text("f")
+    ok, err = ws.commit("m")
+    assert not ok and "timed out" in err and (ws.path / "f.txt").exists()
+
+
+def test_post_commit_hook_change_is_success_with_flag(tmp_path):
+    repo = _repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "post-commit"
+    hook.write_text("#!/bin/sh\necho changed >> a.txt\n")
+    hook.chmod(0o755)
+    res, log = _run(tmp_path, repo, commit=True)
+    assert res.work.state == "HANDOFF"
+    ev = [e for e in log.for_work(res.work.id) if e.type == "HandoffCommitted"][0]
+    assert ev.payload["sha"] == _git(repo, "rev-parse", f"psf/{res.work.id}") and ev.payload["dirty_after"]
+
+
+def test_cleanup_force_removes_unmerged_branch(tmp_path):
+    repo = _repo(tmp_path)
+    ws = Workspace.create("W-f", repo=repo, use_git=True)
+    (ws.path / "y.txt").write_text("y")
+    assert ws.commit("y")[0]
+    assert ws.cleanup(force=True) is True
+    assert _git(repo, "branch", "--list", "psf/W-f") == ""
+
+
+def test_cli_commit_then_handoff_retry(tmp_path, monkeypatch, capsys):
+    from psf.cli import main
+    repo = _repo(tmp_path)
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import json,sys,pathlib\nt=json.load(sys.stdin)\n"
+        "if t['role']=='implement' and t.get('workspace'): pathlib.Path(t['workspace'],'feature.txt').write_text('x')\n"
+        "o={'triage':{'decision':'accept'},'spec':{'title':t['goal']},'implement':{'artifact_digest':'sha256:x'},"
+        "'verify':{'passed':True,'findings':[]},'review':{'decision':'approve'}}[t['role']]\n"
+        "print(json.dumps({'ok':True,'summary':'','output':o}))\n")
+    monkeypatch.chdir(repo)
+    assert main(["init", "--feedback", "off", "--mode", "yolo"]) == 0
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "psf init")
+    _failing_hook(repo)
+    rc = main(["run", "--no-ask", "--mode", "yolo", "--runner", "subprocess",
+               "--command", f"python3 {agent}", "--commit", "add feature"])
+    err = capsys.readouterr().err
+    assert rc == 3 and "BLOCKED: handoff commit failed" in err and "pre-commit: tests failed" in err
+    wid = next((repo / ".psf" / "worktrees").iterdir()).name
+    assert main(["handoff", wid]) == 3  # hook still failing: stays blocked
+    (repo / ".git" / "hooks" / "pre-commit").unlink()
+    assert main(["handoff", wid]) == 0
+    assert "DONE" in capsys.readouterr().out
+    assert "feature.txt" in _git(repo, "show", "--name-only", "--format=", f"psf/{wid}")

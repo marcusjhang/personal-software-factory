@@ -13,6 +13,19 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+COMMIT_TIMEOUT_SECONDS = 900
+
+_SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"}
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+
+def _looks_secret(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
+        return True
+    return name.startswith(".env.") and not name.endswith((".example", ".sample", ".template"))
+
+
 _SKIP_COPY = (".git", ".psf", "node_modules", ".venv", "venv", "__pycache__",
               "dist", "build", ".mypy_cache", ".pytest_cache", ".tox", ".rag")
 
@@ -83,8 +96,9 @@ class Workspace:
         """Commit everything in a git worktree, running the project's hooks.
 
         Returns ``(True, sha)`` on a commit, ``(True, "")`` when there was nothing
-        to commit, and ``(False, error)`` when staging or committing failed. A
-        failure leaves the worktree exactly as it was, so no work is lost.
+        to commit, and ``(False, error)`` when staging, the secret check or the
+        commit failed. On failure no commit is made and the files stay in place
+        (staging is undone), so no work is lost.
         """
         if self.is_temp or self.repo is None:
             return False, "not a git worktree"
@@ -97,15 +111,27 @@ class Workspace:
             return True, ""
         if staged.returncode != 1:
             return False, f"git diff --cached failed: {staged.stderr.strip()[-500:]}"
-        c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
-                           capture_output=True, text=True, timeout=900)
+        names = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=str(self.path),
+                               capture_output=True, text=True).stdout.split()
+        secrets = [n for n in names if _looks_secret(n)]
+        if secrets:
+            self._unstage()
+            return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
+        try:
+            c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
+                               capture_output=True, text=True, timeout=COMMIT_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self._unstage()
+            return False, f"git commit timed out after {COMMIT_TIMEOUT_SECONDS}s (a hook hung?)"
         if c.returncode != 0:
+            self._unstage()
             return False, f"git commit failed: {(c.stderr or c.stdout).strip()[-500:]}"
-        if self.dirty():  # a hook rewrote files after the commit: not a clean handoff
-            return False, "git commit left changes behind (a hook modified files)"
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.path),
                              capture_output=True, text=True).stdout.strip()
         return True, sha
+
+    def _unstage(self) -> None:
+        subprocess.run(["git", "reset", "-q"], cwd=str(self.path), capture_output=True, text=True)
 
     def cleanup(self, *, force: bool = False) -> bool:
         """Remove the workspace. A git worktree with uncommitted changes, or a branch
