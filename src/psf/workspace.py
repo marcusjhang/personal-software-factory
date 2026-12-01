@@ -13,6 +13,28 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+COMMIT_TIMEOUT_SECONDS = 900
+
+_SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc"}
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+
+def _looks_secret(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
+        return True
+    return name.startswith(".env.") and not name.endswith((".example", ".sample", ".template"))
+
+
+def staged_secrets(path: str | Path) -> list[str]:
+    """Newly added staged files that look like secrets. Only additions count, so a
+    file the project already tracks on purpose never blocks a commit. NUL-separated
+    output keeps non-ASCII paths unquoted."""
+    out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"],
+                         cwd=str(path), capture_output=True, text=True).stdout
+    return [n for n in out.split("\0") if n and _looks_secret(n)]
+
+
 _SKIP_COPY = (".git", ".psf", "node_modules", ".venv", "venv", "__pycache__",
               "dist", "build", ".mypy_cache", ".pytest_cache", ".tox", ".rag")
 
@@ -35,14 +57,17 @@ class Workspace:
             path = wt_root / name
             if path.exists():
                 return cls(path, is_temp=False, branch=branch, repo=repo_path)  # reuse
-            # A stale branch from an aborted run would make `worktree add -b` fail.
+            # A branch left by an aborted run of this item may hold committed work.
+            # Never delete it: re-attach a worktree to it so the work carries on.
+            subprocess.run(["git", "worktree", "prune"], cwd=str(repo_path),
+                           check=False, capture_output=True, text=True)
             listing = subprocess.run(["git", "branch", "--list", branch, "--format", "%(refname)"],
                                      cwd=str(repo_path), capture_output=True, text=True)
             if listing.stdout.strip():
-                subprocess.run(["git", "branch", "-D", branch], cwd=str(repo_path),
-                               check=False, capture_output=True, text=True)
-            subprocess.run(["git", "worktree", "add", "-b", branch, str(path), base],
-                           cwd=str(repo_path), check=True, capture_output=True, text=True, timeout=120)
+                add = ["git", "worktree", "add", str(path), branch]
+            else:
+                add = ["git", "worktree", "add", "-b", branch, str(path), base]
+            subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, timeout=120)
             return cls(path, is_temp=False, branch=branch, repo=repo_path)
         path = Path(tempfile.mkdtemp(prefix=f"psf-{name}-"))
         # A deterministic gate (e.g. `pytest`) needs the project present. With a
@@ -68,15 +93,71 @@ class Workspace:
         files = sorted(p.name for p in self.path.rglob("*") if p.is_file())
         return "\n".join(f"?? {f}" for f in files)
 
-    def cleanup(self) -> None:
+    def dirty(self) -> bool:
+        """True when a git worktree has uncommitted (staged, unstaged or untracked) changes."""
+        if self.is_temp or self.repo is None or not self.path.exists():
+            return False
+        r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
+                           capture_output=True, text=True)
+        return r.returncode != 0 or bool(r.stdout.strip())
+
+    def commit(self, message: str) -> tuple[bool, str]:
+        """Commit everything in a git worktree, running the project's hooks.
+
+        Returns ``(True, sha)`` on a commit, ``(True, "")`` when there was nothing
+        to commit, and ``(False, error)`` when staging, the secret check or the
+        commit failed. On failure no commit is made and the files stay in place
+        (staging is undone), so no work is lost.
+        """
+        if self.is_temp or self.repo is None:
+            return False, "not a git worktree"
+        add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True)
+        if add.returncode != 0:
+            return False, f"git add failed: {(add.stderr or add.stdout).strip()[-500:]}"
+        staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(self.path),
+                                capture_output=True, text=True)
+        if staged.returncode == 0:
+            return True, ""
+        if staged.returncode != 1:
+            return False, f"git diff --cached failed: {staged.stderr.strip()[-500:]}"
+        secrets = staged_secrets(self.path)
+        if secrets:
+            self._unstage()
+            return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
+        try:
+            c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
+                               capture_output=True, text=True, timeout=COMMIT_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self._unstage()
+            return False, f"git commit timed out after {COMMIT_TIMEOUT_SECONDS}s (a hook hung?)"
+        if c.returncode != 0:
+            self._unstage()
+            return False, f"git commit failed: {(c.stderr or c.stdout).strip()[-500:]}"
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.path),
+                             capture_output=True, text=True).stdout.strip()
+        return True, sha
+
+    def _unstage(self) -> None:
+        subprocess.run(["git", "reset", "-q"], cwd=str(self.path), capture_output=True, text=True)
+
+    def cleanup(self, *, force: bool = False) -> bool:
+        """Remove the workspace. A git worktree with uncommitted changes, or a branch
+        whose commits exist nowhere else, is kept unless ``force``. Returns True if removed."""
         if self.is_temp:
             shutil.rmtree(self.path, ignore_errors=True)
-        elif self.repo is not None:
-            subprocess.run(["git", "worktree", "remove", "--force", str(self.path)],
-                           cwd=str(self.repo), check=False, capture_output=True, text=True)
-            if self.branch:
-                subprocess.run(["git", "branch", "-D", self.branch], cwd=str(self.repo),
-                               check=False, capture_output=True, text=True)
+            return True
+        if self.repo is None:
+            return False
+        if self.dirty() and not force:
+            return False
+        rm = ["git", "worktree", "remove", str(self.path)] + (["--force"] if force else [])
+        r = subprocess.run(rm, cwd=str(self.repo), check=False, capture_output=True, text=True)
+        if r.returncode != 0:
+            return False
+        if self.branch:
+            subprocess.run(["git", "branch", "-D" if force else "-d", self.branch], cwd=str(self.repo),
+                           check=False, capture_output=True, text=True)
+        return True
 
     def __enter__(self) -> "Workspace":
         return self

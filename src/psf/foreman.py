@@ -44,7 +44,8 @@ class Foreman:
         self._sup_state: SupervisorState | None = None
 
     def run(self, goal: str, *, work_id: str | None = None, approve: bool = True,
-            repo: str | Path | None = None, use_git: bool = False, finish: bool = True) -> RunResult:
+            repo: str | Path | None = None, use_git: bool = False, finish: bool = True,
+            commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
 
         # Fenced lease: only one worker may advance a serialized work item.
@@ -55,7 +56,8 @@ class Foreman:
             if epoch is None:
                 raise GateError(f"{work.id} is already leased by another worker")
         try:
-            return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish)
+            return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
+                             commit=commit)
         finally:
             if self.durability is not None and epoch is not None:
                 self.durability.release(work.id, owner, epoch)
@@ -67,7 +69,7 @@ class Foreman:
             return ""
 
     def _run(self, work: WorkItem, goal: str, *, approve: bool, repo, use_git: bool,
-             finish: bool) -> RunResult:
+             finish: bool, commit: bool = False) -> RunResult:
         work = self.wf.transition(work, "TRIAGE", actor="foreman")
 
         triage = self.runner.run(AgentTask("triage", goal,
@@ -176,6 +178,8 @@ class Foreman:
                 if work.state != "BUILD":
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()
+            if commit and use_git and work.state == "HANDOFF":
+                work = commit_handoff(self.wf, work, ws, goal, findings)
         finally:
             if not use_git:
                 ws.cleanup()
@@ -228,3 +232,20 @@ class Foreman:
                                {"reason": d.reason}, actor="supervisor", work_id=work.id)
             work = self.wf.transition(work, "BLOCKED", actor="supervisor", reason=f"supervisor:{d.reason}")
         return work, findings
+
+
+def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
+                   findings: list[str] | None = None) -> WorkItem:
+    """Commit a HANDOFF item's worktree. Success logs HandoffCommitted; failure moves
+    the item to BLOCKED (reason ``handoff:commit_failed``) and keeps the worktree."""
+    ok_commit, detail = ws.commit(f"psf {work.id}: {goal}"[:200])
+    if ok_commit:
+        wf.log.append("HandoffCommitted", {"sha": detail, "branch": ws.branch, "empty": not detail,
+                                           "dirty_after": ws.dirty()},
+                      actor="foreman", work_id=work.id)
+        return work
+    msg = f"handoff commit failed; worktree kept at {ws.path}: {detail}"
+    if findings is not None:
+        findings.append(msg)
+    return wf.transition(work, "BLOCKED", actor="foreman",
+                         reason=f"handoff:commit_failed: {detail}"[:500])

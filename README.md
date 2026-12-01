@@ -21,7 +21,7 @@ you own the model.
 - [PLAN.md](./PLAN.md) — the finalised product plan
 - [docs/TECH-SPEC.md](./docs/TECH-SPEC.md) — the full technical specification
 
-> Status: **working implementation, ready to use.** 43 tests, `psf audit` green,
+> Status: **working implementation, ready to use.** 136 tests, `psf audit` green,
 > `psf eval-self` 27/27, `psf eval-gov` 8/8, `psf eval-supervisor` 16/16, multi-repo eval 20/20,
 > real OSS repos **4/4** (cal.com / django / flask), Jev (TypeSafe) advisory layer. See [docs/READY.md](./docs/READY.md) for the
 > honest "what's proven / what's not" page, [LOGBOOK.md](./LOGBOOK.md) and
@@ -94,9 +94,8 @@ flowchart LR
 
 ```bash
 # install (any one of these)
-uvx personal-software-factory init          # zero-install
-pipx install personal-software-factory      # isolated install
-docker run -v "$PWD:/repo" ghcr.io/<you>/personal-software-factory init
+curl -fsSL https://raw.githubusercontent.com/marcusjhang/personal-software-factory/main/install.sh | sh
+pipx install git+https://github.com/marcusjhang/personal-software-factory   # or: uv tool install git+…
 
 # in your repository
 psf init                                     # scaffold factory/ + .psf/
@@ -116,6 +115,10 @@ Bring a real model — pick a harness with one flag (installed adapters):
 ```bash
 # Claude Code (default model: sonnet)
 psf run --git --harness claude "your goal here"
+
+# --commit (implies --git) commits the handoff on psf/<id> with your hooks.
+# A failed commit blocks the item and keeps the worktree; fix, then `psf handoff <id>`.
+psf run --commit --harness claude "your goal here"
 
 # opencode + DeepSeek (any opencode model)
 psf run --git --harness opencode --model deepseek/deepseek-v4-pro "your goal here"
@@ -157,8 +160,8 @@ psf upgrade --pretend    # show the plan, write nothing
 psf upgrade              # merge + apply; keeps your local edits
 ```
 
-`psf init` pins a template snapshot (`.psf/template/`) and a lock
-(`.psf/factory.lock`); `psf upgrade` merges new defaults over your edits, runs any
+`psf init` pins the template in a tracked lock (`psf.lock.json`, which holds the merge
+base); `psf upgrade` merges new defaults over your edits, runs any
 structural migrations, and only lands if `psf validate` + `psf audit` pass. The
 `psf` tool itself updates like any dependency (`pipx upgrade` / `uv tool upgrade`).
 See [docs/UPGRADE.md](./docs/UPGRADE.md).

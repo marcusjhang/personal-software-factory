@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -291,7 +292,8 @@ def cmd_run(args) -> int:
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
         args.goal, approve=not args.no_approve, finish=args.finish,
-        repo=repo, use_git=args.git,
+        repo=repo, use_git=args.git or getattr(args, "commit", False),
+        commit=getattr(args, "commit", False),
     )
     ok, msg = log.verify_chain()
     work = result.work
@@ -301,11 +303,14 @@ def cmd_run(args) -> int:
         print("  diff:")
         for line in result.diff.splitlines()[:20]:
             print("    " + line)
+    for f in result.findings or []:
+        if f.startswith("handoff commit failed"):
+            print(f"  BLOCKED: {f}", file=sys.stderr)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
         return 4
 
-    if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and args.git:
+    if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and (args.git or getattr(args, "commit", False)):
         from .github import available, find_pr_for_branch, publish_draft_pr
 
         if not available():
@@ -353,6 +358,37 @@ def cmd_cancel(args) -> int:
     w = wf.fold(args.work_id)
     w = wf.transition(w, "CANCELLED", actor="owner", reason=args.reason or "cancelled by owner")
     print(f"{w.id}  {w.state}")
+    return 0
+
+
+def cmd_handoff(args) -> int:
+    """Retry the handoff commit for an item blocked by handoff:commit_failed (or left in HANDOFF)."""
+    from .foreman import commit_handoff
+    from .workspace import Workspace
+
+    _, log, wf = _load(args)
+    w = wf.fold(args.work_id)
+    if not (w.state == "HANDOFF" or (w.state == "BLOCKED" and w.blocked_from == "HANDOFF")):
+        print(f"{w.id} is {w.state}; handoff needs HANDOFF or BLOCKED from HANDOFF", file=sys.stderr)
+        return 2
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else Path.cwd()
+    path = repo / ".psf" / "worktrees" / w.id
+    if not path.exists():
+        print(f"no worktree at {path}", file=sys.stderr)
+        return 2
+    if w.state == "BLOCKED":
+        w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
+    ws = Workspace(path, is_temp=False, branch=f"psf/{w.id}", repo=repo)
+    diff = ws.diff()  # before the commit, as `psf run` records it
+    findings: list[str] = []
+    w = commit_handoff(wf, w, ws, w.goal, findings)
+    if w.state != "HANDOFF":
+        print(f"{w.id}  {w.state}\n  BLOCKED: {findings[0]}", file=sys.stderr)
+        return 3
+    log.append("HandoffProduced", {"diff": diff[:16000]}, actor="owner", work_id=w.id)
+    w = wf.finish(w)
+    print(f"{w.id}  {w.state}  committed on psf/{w.id}")
     return 0
 
 
@@ -854,6 +890,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-approve", action="store_true", help="stop at SPEC_REVIEW and wait")
     s.add_argument("--finish", action="store_true", default=True)
     s.add_argument("--git", action="store_true", help="isolate work in a git worktree and keep it as the handoff branch")
+    s.add_argument("--commit", action="store_true",
+                   help="commit the handoff in its worktree (implies --git; runs your hooks); "
+                        "a failed commit blocks the item and keeps the worktree")
     s.add_argument("--runner", choices=["mock", "subprocess"], help="override the factory runner")
     s.add_argument("--command", help="command for the subprocess runner (shell-split)")
     s.add_argument("--github", action="store_true", help="publish the handoff as a draft GitHub PR (needs gh)")
@@ -880,6 +919,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("work_id")
     s.add_argument("--reason", default="")
     s.set_defaults(func=cmd_cancel)
+
+    s = sub.add_parser("handoff", help="retry the handoff commit of a HANDOFF item (or one blocked by a failed commit), then finish it")
+    s.add_argument("work_id")
+    s.set_defaults(func=cmd_handoff)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")
     s.add_argument("work_id")
