@@ -291,7 +291,8 @@ def cmd_run(args) -> int:
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
         args.goal, approve=not args.no_approve, finish=args.finish,
-        repo=repo, use_git=args.git,
+        repo=repo, use_git=args.git or getattr(args, "commit", False),
+        commit=getattr(args, "commit", False),
     )
     ok, msg = log.verify_chain()
     work = result.work
@@ -301,11 +302,14 @@ def cmd_run(args) -> int:
         print("  diff:")
         for line in result.diff.splitlines()[:20]:
             print("    " + line)
+    for f in result.findings or []:
+        if f.startswith("handoff commit failed"):
+            print(f"  BLOCKED: {f}", file=sys.stderr)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
         return 4
 
-    if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and args.git:
+    if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and (args.git or getattr(args, "commit", False)):
         from .github import available, find_pr_for_branch, publish_draft_pr
 
         if not available():
@@ -854,6 +858,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-approve", action="store_true", help="stop at SPEC_REVIEW and wait")
     s.add_argument("--finish", action="store_true", default=True)
     s.add_argument("--git", action="store_true", help="isolate work in a git worktree and keep it as the handoff branch")
+    s.add_argument("--commit", action="store_true",
+                   help="commit the handoff in its worktree (implies --git; runs your hooks); "
+                        "a failed commit blocks the item and keeps the worktree")
     s.add_argument("--runner", choices=["mock", "subprocess"], help="override the factory runner")
     s.add_argument("--command", help="command for the subprocess runner (shell-split)")
     s.add_argument("--github", action="store_true", help="publish the handoff as a draft GitHub PR (needs gh)")

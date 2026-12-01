@@ -181,7 +181,8 @@ def test_workspace_git_isolation(tmp_path):
     assert ws.path.exists() and not ws.is_temp
     (ws.path / "b.txt").write_text("change")
     assert "b.txt" in ws.diff()
-    ws.cleanup()
+    assert ws.cleanup() is False and ws.path.exists()  # uncommitted work is never removed
+    assert ws.cleanup(force=True) is True
     assert not ws.path.exists()
 
 
