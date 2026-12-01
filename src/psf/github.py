@@ -71,6 +71,11 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
     if rc != 0:
         return None, f"git add failed: {err}"
     # allow an empty-tree guard: only commit if there is something to commit
+    from .workspace import staged_secrets
+    secrets = staged_secrets(ws)
+    if secrets:
+        _run(["git", "reset", "-q"], cwd=ws)
+        return None, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
     rc, _, _ = _run(["git", "diff", "--cached", "--quiet"], cwd=ws)
     if rc != 0:
         rc, _, err = _run(["git", "commit", "-m", title], cwd=ws)

@@ -191,4 +191,47 @@ def test_cli_commit_then_handoff_retry(tmp_path, monkeypatch, capsys):
     (repo / ".git" / "hooks" / "pre-commit").unlink()
     assert main(["handoff", wid]) == 0
     assert "DONE" in capsys.readouterr().out
+    from psf.events import EventLog as _L
+    led = repo / ".psf" / "factory.db"
+    produced = [e for e in _L(led).for_work(wid) if e.type == "HandoffProduced"]
+    assert produced and "feature.txt" in produced[-1].payload["diff"]
     assert "feature.txt" in _git(repo, "show", "--name-only", "--format=", f"psf/{wid}")
+
+
+def test_secret_check_handles_non_ascii_paths_and_tracked_files(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".npmrc").write_text("registry=x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "tracked npmrc")
+    ws = Workspace.create("W-q", repo=repo, use_git=True)
+    (ws.path / ".npmrc").write_text("registry=y\n")  # tracked on purpose: allowed
+    assert ws.commit("npmrc")[0]
+    (ws.path / "café").mkdir()
+    (ws.path / "café" / ".env").write_text("SECRET=1")
+    ok, err = ws.commit("m")
+    assert not ok and ".env" in err
+
+
+def test_handoff_missing_worktree_keeps_blocked(tmp_path, monkeypatch, capsys):
+    from psf.cli import main
+    repo = _repo(tmp_path)
+    monkeypatch.chdir(repo)
+    assert main(["init", "--feedback", "off", "--mode", "yolo"]) == 0
+    _failing_hook(repo)
+    _git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "init psf", "--no-verify"], cwd=repo, check=True)
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import json,sys,pathlib\nt=json.load(sys.stdin)\n"
+        "if t['role']=='implement' and t.get('workspace'): pathlib.Path(t['workspace'],'f.txt').write_text('x')\n"
+        "o={'triage':{'decision':'accept'},'spec':{'title':t['goal']},'implement':{'artifact_digest':'sha256:x'},"
+        "'verify':{'passed':True,'findings':[]},'review':{'decision':'approve'}}[t['role']]\n"
+        "print(json.dumps({'ok':True,'summary':'','output':o}))\n")
+    assert main(["run", "--no-ask", "--mode", "yolo", "--runner", "subprocess",
+                 "--command", f"python3 {agent}", "--commit", "g"]) == 3
+    wid = next((repo / ".psf" / "worktrees").iterdir()).name
+    _git(repo, "worktree", "remove", "--force", str(repo / ".psf" / "worktrees" / wid))
+    assert main(["handoff", wid]) == 2
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert "BLOCKED" in [l for l in capsys.readouterr().out.splitlines() if wid in l][0]

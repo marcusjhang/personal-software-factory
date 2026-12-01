@@ -21,7 +21,7 @@ you own the model.
 - [PLAN.md](./PLAN.md) — the finalised product plan
 - [docs/TECH-SPEC.md](./docs/TECH-SPEC.md) — the full technical specification
 
-> Status: **working implementation, ready to use.** 134 tests, `psf audit` green,
+> Status: **working implementation, ready to use.** 136 tests, `psf audit` green,
 > `psf eval-self` 27/27, `psf eval-gov` 8/8, `psf eval-supervisor` 16/16, multi-repo eval 20/20,
 > real OSS repos **4/4** (cal.com / django / flask), Jev (TypeSafe) advisory layer. See [docs/READY.md](./docs/READY.md) for the
 > honest "what's proven / what's not" page, [LOGBOOK.md](./LOGBOOK.md) and

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -367,23 +368,25 @@ def cmd_handoff(args) -> int:
 
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
-    if w.state == "BLOCKED" and w.blocked_from == "HANDOFF":
-        w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
-    if w.state != "HANDOFF":
+    if not (w.state == "HANDOFF" or (w.state == "BLOCKED" and w.blocked_from == "HANDOFF")):
         print(f"{w.id} is {w.state}; handoff needs HANDOFF or BLOCKED from HANDOFF", file=sys.stderr)
         return 2
-    repo = Path.cwd()
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else Path.cwd()
     path = repo / ".psf" / "worktrees" / w.id
     if not path.exists():
         print(f"no worktree at {path}", file=sys.stderr)
         return 2
+    if w.state == "BLOCKED":
+        w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
     ws = Workspace(path, is_temp=False, branch=f"psf/{w.id}", repo=repo)
+    diff = ws.diff()  # before the commit, as `psf run` records it
     findings: list[str] = []
     w = commit_handoff(wf, w, ws, w.goal, findings)
     if w.state != "HANDOFF":
         print(f"{w.id}  {w.state}\n  BLOCKED: {findings[0]}", file=sys.stderr)
         return 3
-    log.append("HandoffProduced", {"diff": ws.diff()[:16000]}, actor="owner", work_id=w.id)
+    log.append("HandoffProduced", {"diff": diff[:16000]}, actor="owner", work_id=w.id)
     w = wf.finish(w)
     print(f"{w.id}  {w.state}  committed on psf/{w.id}")
     return 0

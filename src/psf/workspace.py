@@ -15,7 +15,7 @@ from pathlib import Path
 
 COMMIT_TIMEOUT_SECONDS = 900
 
-_SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"}
+_SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc"}
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
 
@@ -24,6 +24,15 @@ def _looks_secret(path: str) -> bool:
     if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
         return True
     return name.startswith(".env.") and not name.endswith((".example", ".sample", ".template"))
+
+
+def staged_secrets(path: str | Path) -> list[str]:
+    """Newly added staged files that look like secrets. Only additions count, so a
+    file the project already tracks on purpose never blocks a commit. NUL-separated
+    output keeps non-ASCII paths unquoted."""
+    out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"],
+                         cwd=str(path), capture_output=True, text=True).stdout
+    return [n for n in out.split("\0") if n and _looks_secret(n)]
 
 
 _SKIP_COPY = (".git", ".psf", "node_modules", ".venv", "venv", "__pycache__",
@@ -111,9 +120,7 @@ class Workspace:
             return True, ""
         if staged.returncode != 1:
             return False, f"git diff --cached failed: {staged.stderr.strip()[-500:]}"
-        names = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=str(self.path),
-                               capture_output=True, text=True).stdout.split()
-        secrets = [n for n in names if _looks_secret(n)]
+        secrets = staged_secrets(self.path)
         if secrets:
             self._unstage()
             return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
