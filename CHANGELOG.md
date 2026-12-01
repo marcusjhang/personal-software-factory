@@ -2,6 +2,25 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.2.3 — 2026-12-01
+
+Verified and merged by sidework.software-builder (autonomy v2, 1 Dec). First milestone (M1a) of the psf improvement
+plan. Evidence is in the PR.
+
+### Added
+- **`psf run --commit`** (implies `--git`): psf commits the handoff on `psf/<id>`, running your hooks, and logs
+  `HandoffCommitted{sha}`. Why: consumer feedback (ops home app); every project was writing its own commit script.
+- **`psf handoff <id>`** retries the commit of an item left in HANDOFF or blocked by a failed commit, then finishes it.
+
+### Fixed
+- **A failed handoff commit can no longer lose work.** It moves the item to BLOCKED (`handoff:commit_failed`, with the
+  hook's message), undoes staging and keeps the worktree. A hung hook times out into the same state. Why: consumer
+  feedback (asian-bounty, high severity: a failed pre-commit was logged as "nothing to commit" and the worktree deleted).
+- **Likely secrets are never committed** (`.env`, `.env.*` except examples, `credentials.json`, `*.pem`, `*.key`, …).
+- **A stale `psf/<id>` branch is re-attached, never deleted**, and `Workspace.cleanup` keeps dirty worktrees and
+  unmerged branches unless forced.
+- README: working install commands (psf is not on PyPI), current test count, the lock is `psf.lock.json`.
+
 ## 0.2.2 — 2026-11-21
 
 Verified and merged by sidework.productivity under Marcus's standing permission. Evidence is in the PR.
