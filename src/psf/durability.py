@@ -154,6 +154,9 @@ class Durability:
             except sqlite3.IntegrityError:
                 return None  # lost the insert race
         if row["expires_at"] < t:
+            held_by = self.conn.execute("SELECT owner FROM leases WHERE work_id=?", (work_id,)).fetchone()
+            if held_by and owner_alive(held_by["owner"]) is True and held_by["owner"] != owner:
+                return None  # expired on the clock, but its owner is still running
             cur = self.conn.execute(
                 "UPDATE leases SET owner=?, epoch=epoch+1, expires_at=?, updated_at=?"
                 " WHERE work_id=? AND expires_at=?",
@@ -166,11 +169,14 @@ class Durability:
         return None
 
     def renew(self, work_id: str, owner: str, epoch: int, ttl: float, *, now: float | None = None) -> bool:
+        """Extend the caller's lease. It succeeds even after expiry as long as nobody
+        re-claimed it (same owner and epoch): a slow step must not fence a live worker.
+        A takeover bumps the epoch, so a stale holder still fails."""
         t = self._now(now)
         cur = self.conn.execute(
             "UPDATE leases SET expires_at=?, updated_at=?"
-            " WHERE work_id=? AND owner=? AND epoch=? AND expires_at>?",
-            (t + ttl, t, work_id, owner, epoch, t),
+            " WHERE work_id=? AND owner=? AND epoch=?",
+            (t + ttl, t, work_id, owner, epoch),
         )
         self.conn.commit()
         return cur.rowcount > 0

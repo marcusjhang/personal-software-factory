@@ -73,9 +73,10 @@ class Foreman:
             held = self.durability.lease(work_id)
             if held and owner_alive(held["owner"]) is False:
                 self.durability.expire(work_id, held["owner"], held["epoch"])
-                self.wf.log.append("LeaseTakenOver", {"from": held["owner"], "epoch": held["epoch"]},
-                                   actor="foreman", work_id=work_id)
                 epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
+                if epoch is not None:
+                    self.wf.log.append("LeaseTakenOver", {"from": held["owner"], "epoch": held["epoch"]},
+                                       actor="foreman", work_id=work_id)
         if epoch is None:
             held = self.durability.lease(work_id) or {}
             raise GateError(f"{work_id} is already leased by {held.get('owner', 'another worker')}")
@@ -155,7 +156,14 @@ class Foreman:
             if work.state == "READY":
                 work = self.wf.transition(work, "BUILD", actor="foreman", reason="resume")
             elif work.state in ("VERIFY", "REVIEW") and not have_wt:
-                # The built artifact lived in a workspace that is gone: rebuild it.
+                # The built artifact lived in a workspace that is gone: rebuild it,
+                # but only within the retry budget.
+                if work.attempts >= work.max_attempts:
+                    work = self.wf.transition(work, "BLOCKED", actor="foreman",
+                                              reason="resume: workspace lost and retry budget exhausted")
+                    if not use_git:
+                        ws.cleanup()
+                    return RunResult(work, findings=["workspace lost and retry budget exhausted"])
                 work = self.wf.transition(work, "BUILD", actor="foreman",
                                           reason="resume: workspace lost; rebuild")
             findings: list[str] = []
@@ -163,16 +171,16 @@ class Foreman:
             if work.state == "BUILD" and v and not v.get("passed"):
                 findings = [str(f) for f in v.get("findings", []) or []]
             return self._deliver(work, goal=work.goal, ws=ws, use_git=use_git, finish=finish,
-                                 commit=commit, findings=findings)
+                                 commit=commit, findings=findings, elapsed=active_seconds(self.wf.log, work_id))
         finally:
             self._release(work_id)
 
     def _deliver(self, work: WorkItem, goal: str, ws: Workspace, *, use_git: bool, finish: bool,
-                 commit: bool, findings: list[str] | None = None) -> RunResult:
+                 commit: bool, findings: list[str] | None = None, elapsed: float = 0.0) -> RunResult:
         """One delivery cycle from BUILD, VERIFY or REVIEW: build -> verify (quorum)
         -> review. A review that requests changes loops back into build until it is
         approved or the retry budget is exhausted (BLOCKED)."""
-        started = time.monotonic()
+        started = time.monotonic() - elapsed  # a resumed item keeps its earlier time
         budget = self.factory.max_minutes
         findings = list(findings or [])
         diff = ""
@@ -260,7 +268,7 @@ class Foreman:
             diff = ws.diff()
             if commit and use_git and work.state == "HANDOFF":
                 self._hold(work.id)
-                work = commit_handoff(self.wf, work, ws, goal, findings)
+                work = commit_handoff(self.wf, work, ws, goal, findings, hold=lambda: self._hold(work.id))
         finally:
             if not use_git:
                 ws.cleanup()
@@ -288,6 +296,7 @@ class Foreman:
                                    output_tail="; ".join(findings)[:2000],
                                    events=[f"attempt {work.attempts}"])
         d = supervise_step(self.classifier, evidence, st, cfg.get("thresholds"))
+        self._hold(work.id)
         self.wf.log.append(
             "SupervisorAssessed",
             {"action": d.action, "reason": d.reason,
@@ -317,10 +326,13 @@ class Foreman:
 
 
 def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
-                   findings: list[str] | None = None) -> WorkItem:
+                   findings: list[str] | None = None, hold=None) -> WorkItem:
     """Commit a HANDOFF item's worktree. Success logs HandoffCommitted; failure moves
-    the item to BLOCKED (reason ``handoff:commit_failed``) and keeps the worktree."""
+    the item to BLOCKED (reason ``handoff:commit_failed``) and keeps the worktree.
+    ``hold`` re-checks the caller's lease after the (possibly slow) hooks ran."""
     ok_commit, detail = ws.commit(f"psf {work.id}: {goal}"[:200])
+    if hold is not None:
+        hold()
     if ok_commit:
         wf.log.append("HandoffCommitted", {"sha": detail, "branch": ws.branch, "empty": not detail,
                                            "dirty_after": ws.dirty()},
@@ -331,3 +343,24 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
         findings.append(msg)
     return wf.transition(work, "BLOCKED", actor="foreman",
                          reason=f"handoff:commit_failed: {detail}"[:500])
+
+
+def active_seconds(log, work_id: str) -> float:
+    """Delivery time already spent on an item: from its first BUILD to its last event,
+    leaving out the gaps a run was dead for (each gap ends at a WorkResumed)."""
+    from datetime import datetime
+
+    def t(e) -> float:
+        return datetime.strptime(e.ts, "%Y-%m-%dT%H:%M:%SZ").timestamp()
+
+    total, prev = 0.0, None
+    for e in log.for_work(work_id):
+        if prev is None:
+            if e.type == "StateChanged" and e.payload.get("to") == "BUILD":
+                prev = t(e)
+            continue
+        now = t(e)
+        if e.type != "WorkResumed":
+            total += max(0.0, now - prev)
+        prev = now
+    return total

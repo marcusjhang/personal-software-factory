@@ -213,3 +213,71 @@ def test_review_gets_the_same_worktree_as_implement_and_verify(tmp_path):
         "g", work_id="W-3", repo=repo, use_git=True, finish=False)
     wt = repo.resolve() / ".psf" / "worktrees" / "W-3"
     assert r.seen["implement"] == r.seen["verify"] == r.seen["review"] == wt
+
+
+# -- review round 1 regressions ----------------------------------------------
+
+def test_slow_step_keeps_lease_and_live_owner_is_not_claimed(tmp_path):
+    t = [0.0]
+    d = Durability(tmp_path / "d.db", clock=lambda: t[0])
+    me = f"psf-{os.getpid()}"
+    e = d.claim("W", me, ttl=10)
+    t[0] = 100.0  # one step outlived the TTL; the owner is still running
+    assert d.claim("W", "psf-other", ttl=10) is None  # live owner: not taken
+    assert d.renew("W", me, e, ttl=10) is True  # and the live owner is not fenced
+    t[0] = 200.0
+    d.expire("W", me, e)
+    d.conn.execute("UPDATE leases SET owner=? WHERE work_id='W'", (DEAD,))
+    d.conn.commit()
+    assert d.claim("W", me, ttl=10) == e + 1  # a dead owner's expired lease is re-claimed
+    assert d.renew("W", DEAD, e, ttl=10) is False  # and the dead owner is fenced
+
+
+def test_resume_without_workspace_respects_retry_budget(tmp_path):
+    log, wf, dur = _crash(tmp_path, "verify", use_git=False)
+    w = wf.fold("W-1")
+    for _ in range(w.max_attempts - w.attempts):  # earlier attempts used the budget up
+        log.append("BuildCompleted", {"artifact_digest": "x", "summary": "", "ok": True},
+                   actor="implement", work_id="W-1")
+    res = Foreman(_factory(tmp_path), wf, runner=WritingRunner(), durability=dur).resume("W-1")
+    assert res.work.state == "BLOCKED"
+    assert res.work.attempts == res.work.max_attempts
+    assert "BuildCompleted" not in [e.type for e in log.for_work("W-1")[-3:]]
+
+
+def test_active_seconds_skips_dead_time():
+    from types import SimpleNamespace as N
+
+    from psf.foreman import active_seconds
+
+    def ev(ts, typ, to=None):
+        return N(ts=ts, type=typ, payload={"to": to} if to else {})
+
+    class L:
+        def for_work(self, _):
+            return [ev("2026-12-05T00:00:00Z", "StateChanged", "READY"),
+                    ev("2026-12-05T00:00:10Z", "StateChanged", "BUILD"),
+                    ev("2026-12-05T00:01:10Z", "BuildCompleted"),      # 60s working
+                    ev("2026-12-05T05:00:00Z", "WorkResumed"),         # dead for hours: not counted
+                    ev("2026-12-05T05:00:30Z", "VerifyCompleted")]     # 30s working
+    assert active_seconds(L(), "W") == 90
+
+
+def test_worktree_lookup_prefers_cwd_then_git_root(tmp_path, monkeypatch):
+    from psf.cli import _worktree_repo
+    repo = _repo(tmp_path)
+    sub = repo / "sub"
+    (sub / ".psf" / "worktrees" / "W-s").mkdir(parents=True)
+    (repo / ".psf" / "worktrees" / "W-r").mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    assert _worktree_repo("W-s") == sub
+    assert _worktree_repo("W-r").resolve() == repo.resolve()
+    assert _worktree_repo("W-none") == sub
+
+
+def test_takeover_not_logged_when_claim_is_lost(tmp_path, monkeypatch):
+    log, wf, dur = _crash(tmp_path, "implement", use_git=False)
+    monkeypatch.setattr(dur, "claim", lambda *a, **k: None)  # another process wins the race
+    with pytest.raises(GateError):
+        Foreman(_factory(tmp_path), wf, runner=WritingRunner(), durability=dur).resume("W-1")
+    assert "LeaseTakenOver" not in [e.type for e in log.for_work("W-1")]

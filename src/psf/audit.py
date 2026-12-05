@@ -100,7 +100,8 @@ def audit_orphans(log: EventLog, wf: Workflow, durability_path: Path) -> Check:
             if w.state not in RESUMABLE:
                 continue
             held = dur.lease(wid) if dur else None
-            if held is None or held["expires_at"] < dur.clock() or owner_alive(held["owner"]) is False:
+            alive = owner_alive(held["owner"]) if held else None
+            if held is None or alive is False or (alive is None and held["expires_at"] < dur.clock()):
                 orphans.append(f"{wid}:{w.state}")
     finally:
         if dur:

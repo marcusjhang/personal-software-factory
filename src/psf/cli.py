@@ -53,6 +53,19 @@ def _set_feedback(*, mode: str | None = None, upstream: str | None = None,
     return p
 
 
+def _worktree_repo(work_id: str) -> Path:
+    """Where `psf run --git` put this item's worktree: the cwd (as run uses), else
+    the git top level; the cwd when neither has it."""
+    cwd = Path.cwd()
+    if (cwd / ".psf" / "worktrees" / work_id).exists():
+        return cwd
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
+    if root is not None and (root / ".psf" / "worktrees" / work_id).exists():
+        return root
+    return cwd
+
+
 def _load(args) -> tuple:
     factory = load_factory(args.factory)
     ledger = Path(args.ledger)
@@ -289,12 +302,18 @@ def cmd_run(args) -> int:
     repo = Path.cwd()
     from .durability import Durability
 
+    from .durability import Fenced
+
     durability = Durability(Path(args.ledger).with_name("durability.db"))
-    result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
-        args.goal, approve=not args.no_approve, finish=args.finish,
-        repo=repo, use_git=args.git or getattr(args, "commit", False),
-        commit=getattr(args, "commit", False),
-    )
+    try:
+        result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
+            args.goal, approve=not args.no_approve, finish=args.finish,
+            repo=repo, use_git=args.git or getattr(args, "commit", False),
+            commit=getattr(args, "commit", False),
+        )
+    except (GateError, Fenced) as e:
+        print(f"run stopped: {e}", file=sys.stderr)
+        return 2
     ok, msg = log.verify_chain()
     work = result.work
     print(f"{work.id}  {work.state}  {work.goal}")
@@ -371,8 +390,7 @@ def cmd_handoff(args) -> int:
     if not (w.state == "HANDOFF" or (w.state == "BLOCKED" and w.blocked_from == "HANDOFF")):
         print(f"{w.id} is {w.state}; handoff needs HANDOFF or BLOCKED from HANDOFF", file=sys.stderr)
         return 2
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else Path.cwd()
+    repo = _worktree_repo(w.id)
     path = repo / ".psf" / "worktrees" / w.id
     if not path.exists():
         print(f"no worktree at {path}", file=sys.stderr)
@@ -402,16 +420,21 @@ def cmd_resume(args) -> int:
     if getattr(args, "command", None):
         import shlex
         factory.runner_options["command"] = shlex.split(args.command)
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else Path.cwd()
+    repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))
-    use_git = bool(args.git or commit or (repo / ".psf" / "worktrees" / args.work_id).exists())
+    has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
+                                     capture_output=True, text=True).stdout.strip())
+    use_git = bool(args.git or commit or has_branch
+                   or (repo / ".psf" / "worktrees" / args.work_id).exists())
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     try:
         result = Foreman(factory, wf, durability=durability).resume(
             args.work_id, repo=repo, use_git=use_git, finish=True, commit=commit)
     except (GateError, Fenced) as e:
         print(f"{args.work_id}: {e}", file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as e:
+        print(f"{args.work_id}: git failed: {(e.stderr or '').strip()[-300:]}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     w = result.work
