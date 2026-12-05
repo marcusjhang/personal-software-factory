@@ -63,6 +63,15 @@ def _worktree_repo(work_id: str) -> Path:
     root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
     if root is not None and (root / ".psf" / "worktrees" / work_id).exists():
         return root
+    # Anywhere else: ask git where the item's branch is checked out.
+    wl = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    path = None
+    for line in wl.stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/psf/{work_id}" and path is not None:
+            if path.name == work_id and path.parent.name == "worktrees" and path.parent.parent.name == ".psf":
+                return path.parents[2]
     return cwd
 
 

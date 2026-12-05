@@ -140,3 +140,11 @@ bootstrap (F1), and `--resolved` honours check/pretend, needs a pending conflict
 |---|---|---|---|
 | R-72288643 r1 | 1960cd8 | 6 findings, 0 verified high → DONE (fixed anyway) | F1 medium: a post-commit hook edit was reported as failure after the commit landed → success with `dirty_after`. F2 medium: a hung hook raised → timeout blocks. F3 medium: no way to finish after a failed commit → `psf handoff`. F4 medium: `git add -A` could commit secrets → refused. F5 low accepted (re-attach keeps work by design). F6 tests added |
 | r2 (same reviewer, delta) | e428fc5 | 4 findings, 0 verified high | R2-F1 medium: `psf handoff` logged an empty diff → diff taken before commit. R2-F2 medium: quoted non-ASCII paths bypassed the secret check, draft-PR path unchecked → `-z`, shared check. R2-F3/F4 low fixed (missing worktree keeps BLOCKED; only added files are checked). Fixed at 502a30c |
+
+### 0.2.4 M1b resume (2026-12-05), independent reviewer
+
+| session | head | result | notes |
+|---|---|---|---|
+| R-11e73382 r1 | f29818b | 4 findings, 1 verified high → DONE (all fixed) | F1 high: a live worker whose step outlived the 1 h lease was fenced, and an expired lease could be taken from a live owner (two agents in one worktree) → renew works after expiry while the epoch is unchanged; claim/audit never take a live owner's lease. F2 medium: resume rebuilt past the retry budget and restarted the time budget → BLOCKED when attempts are used up; active time carried over. F3 medium: resume looked for the worktree under the git root, run uses the cwd → shared lookup, existing branch means git mode, git errors exit 2. F4 low: writes after the classifier and commit hooks were unchecked, takeover logged before the claim, run crashed on lease loss → fixed. Fixed at 6cb1f76 |
+| r2 (same reviewer, delta) | 6cb1f76 | 3 findings, 0 verified high | R2-F1 medium: dead time before `LeaseTakenOver` counted against `max_minutes` → excluded. R2-F2 medium: a reused pid could lock an item forever → owner id carries the process start time; legacy ids recoverable after 24 h. R2-F3 low: worktree run from another subdirectory → found via `git worktree list`. Recorded here (the session closed after r1 met the stop rule) |
+

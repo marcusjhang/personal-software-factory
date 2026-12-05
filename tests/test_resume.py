@@ -281,3 +281,59 @@ def test_takeover_not_logged_when_claim_is_lost(tmp_path, monkeypatch):
     with pytest.raises(GateError):
         Foreman(_factory(tmp_path), wf, runner=WritingRunner(), durability=dur).resume("W-1")
     assert "LeaseTakenOver" not in [e.type for e in log.for_work("W-1")]
+
+
+# -- review round 2 regressions ----------------------------------------------
+
+def test_reused_pid_is_not_a_live_owner(tmp_path):
+    from psf.durability import owner_alive, owner_name
+    me = owner_name()
+    assert "@" in me and owner_alive(me) is True
+    reused = f"psf-{os.getpid()}@SomeOtherStartTime"  # same pid, different process
+    assert owner_alive(reused) is False
+    t = [0.0]
+    d = Durability(tmp_path / "d.db", clock=lambda: t[0])
+    d.claim("W", reused, ttl=10)
+    t[0] = 100.0
+    assert d.claim("W", me, ttl=10) == 2  # recoverable, not locked forever
+
+
+def test_dead_time_before_takeover_is_not_charged():
+    from types import SimpleNamespace as N
+
+    from psf.foreman import active_seconds
+
+    def ev(ts, typ, to=None):
+        return N(ts=ts, type=typ, payload={"to": to} if to else {})
+
+    class L:
+        def for_work(self, _):
+            return [ev("2026-12-05T00:00:10Z", "StateChanged", "BUILD"),
+                    ev("2026-12-05T00:01:10Z", "BuildCompleted"),
+                    ev("2026-12-05T09:00:00Z", "LeaseTakenOver"),
+                    ev("2026-12-05T09:00:01Z", "WorkResumed"),
+                    ev("2026-12-05T09:00:11Z", "VerifyCompleted")]
+    assert active_seconds(L(), "W") == 70
+
+
+def test_worktree_found_via_git_from_anywhere(tmp_path, monkeypatch):
+    from psf.cli import _worktree_repo
+    repo = _repo(tmp_path)
+    run_dir = repo / "pkg"
+    (run_dir / ".psf" / "worktrees").mkdir(parents=True)
+    _git(repo, "worktree", "add", "-b", "psf/W-g", str(run_dir / ".psf" / "worktrees" / "W-g"))
+    elsewhere = repo / "docs"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    assert _worktree_repo("W-g").resolve() == run_dir.resolve()
+
+
+def test_legacy_owner_long_expired_is_recoverable(tmp_path):
+    from psf.durability import LEGACY_OWNER_GRACE
+    t = [0.0]
+    d = Durability(tmp_path / "d.db", clock=lambda: t[0])
+    d.claim("W", "psf-1", ttl=10)  # pid 1 is always alive; no start time recorded
+    t[0] = 100.0
+    assert d.claim("W", "psf-x", ttl=10) is None  # recently expired: still treated as held
+    t[0] = 10 + LEGACY_OWNER_GRACE + 1
+    assert d.claim("W", "psf-x", ttl=10) == 2

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agents import AgentTask, Runner, build_runner
-from .durability import Fenced, owner_alive
+from .durability import Fenced, owner_alive, owner_name
 from .classifier import Classifier, build_classifier
 from .schema import Factory
 from .state import GateError, WorkItem, Workflow
@@ -67,7 +67,7 @@ class Foreman:
         self._lease = None
         if self.durability is None:
             return
-        owner = f"psf-{os.getpid()}"
+        owner = owner_name()
         epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
         if epoch is None and take_dead:
             held = self.durability.lease(work_id)
@@ -347,7 +347,7 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
 
 def active_seconds(log, work_id: str) -> float:
     """Delivery time already spent on an item: from its first BUILD to its last event,
-    leaving out the gaps a run was dead for (each gap ends at a WorkResumed)."""
+    leaving out the gaps a run was dead for (each gap ends at LeaseTakenOver/WorkResumed)."""
     from datetime import datetime
 
     def t(e) -> float:
@@ -360,7 +360,7 @@ def active_seconds(log, work_id: str) -> float:
                 prev = t(e)
             continue
         now = t(e)
-        if e.type != "WorkResumed":
+        if e.type not in ("WorkResumed", "LeaseTakenOver"):  # these end a dead gap
             total += max(0.0, now - prev)
         prev = now
     return total

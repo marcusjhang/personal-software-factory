@@ -89,7 +89,7 @@ def audit_ledger(log: EventLog, wf: Workflow) -> list[Check]:
 def audit_orphans(log: EventLog, wf: Workflow, durability_path: Path) -> Check:
     """Mid-delivery items whose lease is gone, expired, or held by a dead process:
     a run died. They can be resumed."""
-    from .durability import Durability, owner_alive
+    from .durability import LEGACY_OWNER_GRACE, Durability, owner_alive
     from .foreman import RESUMABLE
 
     orphans = []
@@ -101,6 +101,8 @@ def audit_orphans(log: EventLog, wf: Workflow, durability_path: Path) -> Check:
                 continue
             held = dur.lease(wid) if dur else None
             alive = owner_alive(held["owner"]) if held else None
+            if alive and "@" not in held["owner"] and held["expires_at"] < dur.clock() - LEGACY_OWNER_GRACE:
+                alive = False  # legacy owner id, long expired: pid may be reused
             if held is None or alive is False or (alive is None and held["expires_at"] < dur.clock()):
                 orphans.append(f"{wid}:{w.state}")
     finally:
