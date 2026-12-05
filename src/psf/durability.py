@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS idempotency (
 );
 """
 
+# An expired lease whose owner name has no start time (pre-0.2.4) cannot be told
+# apart from a reused pid; after this long it is treated as dead.
+LEGACY_OWNER_GRACE = 24 * 3600
+
 TRANSIENT, CORRECTABLE, TERMINAL, POLICY = "transient", "correctable", "terminal", "policy"
 
 
@@ -105,6 +109,50 @@ def backoff_seconds(attempt: int, *, base: float = 1.0, cap: float = 100.0,
     return rng.uniform(0, ceiling)
 
 
+def _start_token(pid: int) -> str | None:
+    """A process's start time, so a reused pid is not mistaken for the original owner."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "".join(ch for ch in out if ch.isalnum()) or None
+
+
+def owner_name(pid: int | None = None) -> str:
+    """Lease owner id for a process: ``psf-<pid>@<start>`` (start time guards pid reuse)."""
+    import os
+
+    pid = os.getpid() if pid is None else pid
+    tok = _start_token(pid)
+    return f"psf-{pid}@{tok}" if tok else f"psf-{pid}"
+
+
+def owner_alive(owner: str) -> bool | None:
+    """Whether a lease owner (``psf-<pid>[@<start>]``, this host) is still running.
+    A pid that now belongs to a process started at another time counts as dead.
+    None when the owner name carries no pid we can check."""
+    import os
+
+    base, _, start = owner.partition("@")
+    prefix, _, pid = base.rpartition("-")
+    if prefix != "psf" or not pid.isdigit():
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # exists, owned by someone else: decide by start time below
+    if start:
+        now = _start_token(int(pid))
+        if now is not None:
+            return now == start
+    return True
+
+
 class Durability:
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
@@ -137,6 +185,10 @@ class Durability:
             except sqlite3.IntegrityError:
                 return None  # lost the insert race
         if row["expires_at"] < t:
+            held_by = self.conn.execute("SELECT owner FROM leases WHERE work_id=?", (work_id,)).fetchone()
+            if (held_by and held_by["owner"] != owner and owner_alive(held_by["owner"]) is True
+                    and ("@" in held_by["owner"] or t - row["expires_at"] < LEGACY_OWNER_GRACE)):
+                return None  # expired on the clock, but its owner is still running
             cur = self.conn.execute(
                 "UPDATE leases SET owner=?, epoch=epoch+1, expires_at=?, updated_at=?"
                 " WHERE work_id=? AND expires_at=?",
@@ -149,11 +201,14 @@ class Durability:
         return None
 
     def renew(self, work_id: str, owner: str, epoch: int, ttl: float, *, now: float | None = None) -> bool:
+        """Extend the caller's lease. It succeeds even after expiry as long as nobody
+        re-claimed it (same owner and epoch): a slow step must not fence a live worker.
+        A takeover bumps the epoch, so a stale holder still fails."""
         t = self._now(now)
         cur = self.conn.execute(
             "UPDATE leases SET expires_at=?, updated_at=?"
-            " WHERE work_id=? AND owner=? AND epoch=? AND expires_at>?",
-            (t + ttl, t, work_id, owner, epoch, t),
+            " WHERE work_id=? AND owner=? AND epoch=?",
+            (t + ttl, t, work_id, owner, epoch),
         )
         self.conn.commit()
         return cur.rowcount > 0
@@ -161,6 +216,17 @@ class Durability:
     def release(self, work_id: str, owner: str, epoch: int) -> bool:
         cur = self.conn.execute(
             "DELETE FROM leases WHERE work_id=? AND owner=? AND epoch=?", (work_id, owner, epoch)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def expire(self, work_id: str, owner: str, epoch: int, *, now: float | None = None) -> bool:
+        """End a lease held by a known-dead owner so it can be re-claimed (with a
+        higher epoch). Conditional on owner and epoch, so a live re-claim is never undone."""
+        t = self._now(now)
+        cur = self.conn.execute(
+            "UPDATE leases SET expires_at=?, updated_at=? WHERE work_id=? AND owner=? AND epoch=?",
+            (t - 1, t, work_id, owner, epoch),
         )
         self.conn.commit()
         return cur.rowcount > 0

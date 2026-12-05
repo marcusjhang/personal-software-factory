@@ -2,6 +2,23 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.2.4 — 2026-12-05
+
+Verified and merged by sidework.software-builder (autonomy v2). Milestone M1b of the psf improvement plan. Evidence is
+in the PR.
+
+### Added
+- **`psf resume <id>`** continues an item whose run died in READY, BUILD, VERIFY or REVIEW. The approved spec is kept
+  (no new spec, no new approval). A kept worktree is reused, so an interrupted verify or review does not rebuild; when
+  the workspace is gone it rebuilds. Why: consumer feedback (items stuck in BUILD/VERIFY after a session ended, 3 reports).
+- **`psf audit` → `state.orphaned`** warns about mid-delivery items with no live lease, and names the resume command.
+
+### Fixed
+- **A stale worker can no longer write.** The foreman renews its lease before every ledger write. A worker whose lease
+  was taken over stops without writing, and a step that outlives the lease no longer fences a live worker. Resume takes a lease over only from an owner process that is no longer running (owner ids carry the process start time, so a reused pid is not mistaken for the owner). A resumed item keeps its retry and time budgets.
+- **The review step now gets the worktree** like implement and verify, so harness adapters no longer review the
+  caller's cwd. Found as a stuck item in psf's own ledger by the new orphan check.
+
 ## 0.2.3 — 2026-12-01
 
 Verified and merged by sidework.software-builder (autonomy v2, 1 Dec). First milestone (M1a) of the psf improvement
