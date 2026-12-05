@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agents import AgentTask, Runner, build_runner
+from .durability import Fenced, owner_alive
 from .classifier import Classifier, build_classifier
 from .schema import Factory
 from .state import GateError, WorkItem, Workflow
@@ -21,6 +22,8 @@ from . import verifygate
 from .workspace import Workspace
 
 LEASE_TTL_SECONDS = 3600
+# States an interrupted run can be resumed from (the approved spec is kept).
+RESUMABLE = frozenset({"READY", "BUILD", "VERIFY", "REVIEW"})
 
 
 @dataclass
@@ -42,25 +45,54 @@ class Foreman:
         if self.classifier is None and factory.supervisor_enabled:
             self.classifier = build_classifier(factory.classifier)
         self._sup_state: SupervisorState | None = None
+        self._lease: tuple[str, int] | None = None
 
     def run(self, goal: str, *, work_id: str | None = None, approve: bool = True,
             repo: str | Path | None = None, use_git: bool = False, finish: bool = True,
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
-
-        # Fenced lease: only one worker may advance a serialized work item.
-        owner = f"psf-{os.getpid()}"
-        epoch = None
-        if self.durability is not None:
-            epoch = self.durability.claim(work.id, owner, ttl=LEASE_TTL_SECONDS)
-            if epoch is None:
-                raise GateError(f"{work.id} is already leased by another worker")
+        self._acquire(work.id)
         try:
             return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
                              commit=commit)
         finally:
-            if self.durability is not None and epoch is not None:
-                self.durability.release(work.id, owner, epoch)
+            self._release(work.id)
+
+    # -- lease ----------------------------------------------------------------
+
+    def _acquire(self, work_id: str, *, take_dead: bool = False) -> None:
+        """Fenced lease: only one worker may advance a serialized work item. With
+        ``take_dead`` a lease whose owner process has died is ended and re-claimed
+        at a higher epoch, so the dead worker can never write again."""
+        self._lease = None
+        if self.durability is None:
+            return
+        owner = f"psf-{os.getpid()}"
+        epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
+        if epoch is None and take_dead:
+            held = self.durability.lease(work_id)
+            if held and owner_alive(held["owner"]) is False:
+                self.durability.expire(work_id, held["owner"], held["epoch"])
+                self.wf.log.append("LeaseTakenOver", {"from": held["owner"], "epoch": held["epoch"]},
+                                   actor="foreman", work_id=work_id)
+                epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
+        if epoch is None:
+            held = self.durability.lease(work_id) or {}
+            raise GateError(f"{work_id} is already leased by {held.get('owner', 'another worker')}")
+        self._lease = (owner, epoch)
+
+    def _hold(self, work_id: str) -> None:
+        """Renew the lease before a write; a worker that lost it is fenced off."""
+        if self.durability is None or not self._lease:
+            return
+        owner, epoch = self._lease
+        if not self.durability.renew(work_id, owner, epoch, ttl=LEASE_TTL_SECONDS):
+            raise Fenced(f"{work_id}: lease epoch {epoch} lost to a newer worker; stopping without writing")
+
+    def _release(self, work_id: str) -> None:
+        if self.durability is not None and self._lease:
+            self.durability.release(work_id, *self._lease)
+        self._lease = None
 
     def _role_prompt(self, role: str) -> str:
         try:
@@ -94,34 +126,80 @@ class Foreman:
 
         seed = repo if (repo is not None and not use_git and self.factory.verify_commands) else None
         ws = Workspace.create(work.id, repo=repo, use_git=use_git, seed_from=seed)
+        work = self.wf.transition(work, "BUILD", actor="foreman")
+        return self._deliver(work, goal, ws, use_git=use_git, finish=finish, commit=commit)
+
+    def resume(self, work_id: str, *, repo: str | Path | None = None, use_git: bool = False,
+               finish: bool = True, commit: bool = False) -> RunResult:
+        """Continue an interrupted item from where it stopped (READY, BUILD, VERIFY or
+        REVIEW), keeping its approved spec. The lease is re-acquired at a higher
+        epoch (taking over only from a dead owner), so a stale worker is fenced."""
+        work = self.wf.fold(work_id)
+        if work.state not in RESUMABLE:
+            hint = {"HANDOFF": "use `psf handoff`",
+                    "BLOCKED": "use `psf unblock` first",
+                    "SPEC_REVIEW": "approve the spec or start a new run"}.get(work.state, "start a new run")
+            raise GateError(f"{work_id} is {work.state}, not resumable ({hint})")
+        if not (work.spec_digest and work.approval_digest == work.spec_digest):
+            raise GateError(f"{work_id}: no approval bound to the current spec; not resuming")
+        self._acquire(work_id, take_dead=True)
+        try:
+            self._hold(work_id)
+            wt = Path(repo).resolve() / ".psf" / "worktrees" / work_id if repo is not None else None
+            have_wt = bool(use_git and wt is not None and wt.exists())
+            seed = repo if (repo is not None and not use_git and self.factory.verify_commands) else None
+            ws = Workspace.create(work_id, repo=repo, use_git=use_git, seed_from=seed)
+            self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],
+                                               "workspace_kept": have_wt},
+                               actor="foreman", work_id=work_id)
+            if work.state == "READY":
+                work = self.wf.transition(work, "BUILD", actor="foreman", reason="resume")
+            elif work.state in ("VERIFY", "REVIEW") and not have_wt:
+                # The built artifact lived in a workspace that is gone: rebuild it.
+                work = self.wf.transition(work, "BUILD", actor="foreman",
+                                          reason="resume: workspace lost; rebuild")
+            findings: list[str] = []
+            v = work.verification or {}
+            if work.state == "BUILD" and v and not v.get("passed"):
+                findings = [str(f) for f in v.get("findings", []) or []]
+            return self._deliver(work, goal=work.goal, ws=ws, use_git=use_git, finish=finish,
+                                 commit=commit, findings=findings)
+        finally:
+            self._release(work_id)
+
+    def _deliver(self, work: WorkItem, goal: str, ws: Workspace, *, use_git: bool, finish: bool,
+                 commit: bool, findings: list[str] | None = None) -> RunResult:
+        """One delivery cycle from BUILD, VERIFY or REVIEW: build -> verify (quorum)
+        -> review. A review that requests changes loops back into build until it is
+        approved or the retry budget is exhausted (BLOCKED)."""
         started = time.monotonic()
         budget = self.factory.max_minutes
+        findings = list(findings or [])
+        diff = ""
         try:
-            work = self.wf.transition(work, "BUILD", actor="foreman")
-            findings: list[str] = []
             cmds = self.factory.verify_commands
-            if cmds and any(verifygate.command_is_vacuous(ws.path, c) for c in cmds):
+            if cmds and work.state == "BUILD" and any(verifygate.command_is_vacuous(ws.path, c) for c in cmds):
                 findings.append("advisory: verify_command passes on the pristine baseline — it may not verify this change (R1)")
-            # One delivery cycle: build -> verify (quorum) -> review. A review that
-            # requests changes loops back into build until it is approved or the
-            # retry budget is exhausted (BLOCKED).
             while True:
                 if budget and (time.monotonic() - started) > budget * 60:
                     findings.append(f"advisory: wall-clock budget {budget:g} min exceeded")
+                    self._hold(work.id)
                     work = self.wf.transition(work, "BLOCKED", actor="foreman",
                                               reason="budget:max_minutes")
                     break
-                while True:
-                    build = self.runner.run(AgentTask(
-                        "implement", goal, workspace=ws.path, attempt=work.attempts,
-                        feedback=findings,
-                        context={"spec": work.spec,
-                                 "acceptance": (work.spec or {}).get("acceptance", []),
-                                 "prompt": self._role_prompt("implement")},
-                    ))
-                    work = self.wf.record_build(work, build.output.get("artifact_digest", ""),
-                                                summary=build.summary, actor="implement",
-                                                ok=build.ok)
+                while work.state in ("BUILD", "VERIFY"):
+                    if work.state == "BUILD":
+                        build = self.runner.run(AgentTask(
+                            "implement", goal, workspace=ws.path, attempt=work.attempts,
+                            feedback=findings,
+                            context={"spec": work.spec,
+                                     "acceptance": (work.spec or {}).get("acceptance", []),
+                                     "prompt": self._role_prompt("implement")},
+                        ))
+                        self._hold(work.id)
+                        work = self.wf.record_build(work, build.output.get("artifact_digest", ""),
+                                                    summary=build.summary, actor="implement",
+                                                    ok=build.ok)
                     passed, findings = True, []
                     for _ in range(self.factory.verify_quorum):
                         verify = self.runner.run(AgentTask("verify", goal, workspace=ws.path,
@@ -153,6 +231,7 @@ class Foreman:
                     findings += ["advisory: " + w for w in verifygate.verify_reachability(
                         diff_now, cmds, has_env=any((ws.path / f).exists() for f in (".env", "env", "credentials.json")))]
                     findings += ["advisory: " + d for d in verifygate.dead_logic_under_test(diff_now)]
+                    self._hold(work.id)
                     work = self.wf.record_verification(work, passed, findings=findings, actor="verify")
                     if work.state == "BUILD" and self.classifier is not None:
                         work, findings = self._supervise(work, goal, ws, findings)
@@ -160,7 +239,7 @@ class Foreman:
                         break  # REVIEW (verified) or BLOCKED (budget/supervisor)
                 if work.state != "REVIEW":
                     break
-                review = self.runner.run(AgentTask("review", goal,
+                review = self.runner.run(AgentTask("review", goal, workspace=ws.path,
                                                    context={"artifact": work.artifact_digest,
                                                             "spec": work.spec,
                                                             "prompt": self._role_prompt("review")}))
@@ -174,17 +253,20 @@ class Foreman:
                     findings.append(
                         "advisory: review requested changes without a blocking, actionable verdict; treated as approve")
                     decision = "approve"
+                self._hold(work.id)
                 work = self.wf.record_review(work, decision, notes=notes, actor="review")
                 if work.state != "BUILD":
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()
             if commit and use_git and work.state == "HANDOFF":
+                self._hold(work.id)
                 work = commit_handoff(self.wf, work, ws, goal, findings)
         finally:
             if not use_git:
                 ws.cleanup()
 
         if work.state == "HANDOFF":
+            self._hold(work.id)
             self.wf.log.append("HandoffProduced", {"diff": diff[:16000]}, actor="foreman", work_id=work.id)
             if finish:
                 work = self.wf.finish(work)

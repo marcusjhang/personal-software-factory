@@ -86,6 +86,31 @@ def audit_ledger(log: EventLog, wf: Workflow) -> list[Check]:
     return checks
 
 
+def audit_orphans(log: EventLog, wf: Workflow, durability_path: Path) -> Check:
+    """Mid-delivery items whose lease is gone, expired, or held by a dead process:
+    a run died. They can be resumed."""
+    from .durability import Durability, owner_alive
+    from .foreman import RESUMABLE
+
+    orphans = []
+    dur = Durability(durability_path) if durability_path.exists() else None
+    try:
+        for wid in log.work_ids():
+            w = wf.fold(wid)
+            if w.state not in RESUMABLE:
+                continue
+            held = dur.lease(wid) if dur else None
+            if held is None or held["expires_at"] < dur.clock() or owner_alive(held["owner"]) is False:
+                orphans.append(f"{wid}:{w.state}")
+    finally:
+        if dur:
+            dur.close()
+    if not orphans:
+        return Check("state.orphaned", OK, "no interrupted items")
+    return Check("state.orphaned", WARN,
+                 f"{len(orphans)} interrupted (no live lease; `psf resume <id>`): " + ", ".join(orphans[:5]))
+
+
 def _revision_check(repo_root: Path) -> tuple[str, str, str]:
     """Report the pinned factory revision and whether the lock is self-consistent."""
     from .scaffold import digest, read_lock
@@ -122,8 +147,11 @@ def run_audit(factory_path: str | Path = "factory", ledger_path: str | Path = ".
     if lp.exists():
         log = EventLog(lp)
         try:
-            for c in audit_ledger(log, Workflow(log)):
+            wf = Workflow(log)
+            for c in audit_ledger(log, wf):
                 report.add(c.name, c.status, c.detail)
+            c = audit_orphans(log, wf, lp.with_name("durability.db"))
+            report.add(c.name, c.status, c.detail)
         finally:
             log.close()
     else:

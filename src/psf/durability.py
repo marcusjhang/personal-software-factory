@@ -105,6 +105,23 @@ def backoff_seconds(attempt: int, *, base: float = 1.0, cap: float = 100.0,
     return rng.uniform(0, ceiling)
 
 
+def owner_alive(owner: str) -> bool | None:
+    """Whether a lease owner (``psf-<pid>``, this host) is still running.
+    None when the owner name carries no pid we can check."""
+    import os
+
+    prefix, _, pid = owner.rpartition("-")
+    if prefix != "psf" or not pid.isdigit():
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    return True
+
+
 class Durability:
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
@@ -161,6 +178,17 @@ class Durability:
     def release(self, work_id: str, owner: str, epoch: int) -> bool:
         cur = self.conn.execute(
             "DELETE FROM leases WHERE work_id=? AND owner=? AND epoch=?", (work_id, owner, epoch)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def expire(self, work_id: str, owner: str, epoch: int, *, now: float | None = None) -> bool:
+        """End a lease held by a known-dead owner so it can be re-claimed (with a
+        higher epoch). Conditional on owner and epoch, so a live re-claim is never undone."""
+        t = self._now(now)
+        cur = self.conn.execute(
+            "UPDATE leases SET expires_at=?, updated_at=? WHERE work_id=? AND owner=? AND epoch=?",
+            (t - 1, t, work_id, owner, epoch),
         )
         self.conn.commit()
         return cur.rowcount > 0

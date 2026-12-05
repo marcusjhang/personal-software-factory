@@ -392,6 +392,40 @@ def cmd_handoff(args) -> int:
     return 0
 
 
+def cmd_resume(args) -> int:
+    """Resume an interrupted item (READY/BUILD/VERIFY/REVIEW) with its approved spec."""
+    from .durability import Durability, Fenced
+
+    factory, log, wf = _load(args)
+    if getattr(args, "runner", None):
+        factory.runner = args.runner
+    if getattr(args, "command", None):
+        import shlex
+        factory.runner_options["command"] = shlex.split(args.command)
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else Path.cwd()
+    commit = bool(getattr(args, "commit", False))
+    use_git = bool(args.git or commit or (repo / ".psf" / "worktrees" / args.work_id).exists())
+    durability = Durability(Path(args.ledger).with_name("durability.db"))
+    try:
+        result = Foreman(factory, wf, durability=durability).resume(
+            args.work_id, repo=repo, use_git=use_git, finish=True, commit=commit)
+    except (GateError, Fenced) as e:
+        print(f"{args.work_id}: {e}", file=sys.stderr)
+        return 2
+    ok, msg = log.verify_chain()
+    w = result.work
+    print(f"{w.id}  {w.state}  {w.goal}")
+    print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest} (approved spec kept)")
+    for f in result.findings or []:
+        if f.startswith("handoff commit failed"):
+            print(f"  BLOCKED: {f}", file=sys.stderr)
+    print(f"  ledger: {log.count()} events, chain {msg}")
+    if not ok:
+        return 4
+    return 0 if w.state in ("DONE", "HANDOFF") else 3
+
+
 def cmd_unblock(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
@@ -923,6 +957,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("handoff", help="retry the handoff commit of a HANDOFF item (or one blocked by a failed commit), then finish it")
     s.add_argument("work_id")
     s.set_defaults(func=cmd_handoff)
+
+    s = sub.add_parser("resume", help="resume an interrupted item (READY/BUILD/VERIFY/REVIEW) keeping its approved spec")
+    s.add_argument("work_id")
+    s.add_argument("--git", action="store_true", help="use the item's git worktree (auto when it exists)")
+    s.add_argument("--commit", action="store_true", help="commit the handoff in its worktree (implies --git)")
+    s.add_argument("--runner", choices=["mock", "subprocess"], help="override the factory runner")
+    s.add_argument("--command", help="command for the subprocess runner (shell-split)")
+    s.set_defaults(func=cmd_resume)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")
     s.add_argument("work_id")
