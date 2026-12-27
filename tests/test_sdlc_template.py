@@ -241,3 +241,61 @@ def test_psf_uses_its_own_current_template():
     assert errors(repo) == []
     plan = sdlc.plan_install(repo)
     assert plan.problems == [] and {a for a, _ in plan.actions} == {"unchanged"}, "run `psf template install`"
+
+
+def test_a_seeded_skill_belongs_to_the_repo_but_must_exist(root):
+    ok(root)
+    skill = root / ".claude/skills/verify-demo/SKILL.md"
+    assert "390" in skill.read_text() and "`<surface>-<flow>.png`" in skill.read_text()
+    skill.write_text("mine\n")
+    ok(root, force=True)
+    assert skill.read_text() == "mine\n" and errors(root) == []
+    skill.unlink()
+    assert any("verify-demo" in e for e in errors(root))
+    ok(root)
+    assert skill.exists()
+
+
+@pytest.mark.parametrize("kind", ["web", "mac-app", "ios-app", "python", "newsletter", "library"])
+def test_every_kind_gets_complete_skills(kind):
+    items = sdlc.render(parse_adapter(starter("demo", kind, ["check"], "local")))
+    skills = [i.text for i in items if i.path.endswith("SKILL.md")]
+    assert len(skills) == 2 and all(t.startswith("---\nname: ") for t in skills)
+    assert not [i.path for i in items if "@@" in i.text]
+    assert "## 2. Run it" in skills[1] or "## 2. Run it" in skills[0]
+
+
+def test_remove_gives_the_repo_back_as_it_was(root):
+    (root / "AGENTS.md").write_text("# Mine\n\nHouse rules.\n\n## After\n\nMore.\n")
+    (root / ".claude").mkdir()
+    own = json.dumps({"hooks": {"Stop": [], "PreToolUse": [{"matcher": "Edit", "hooks": []}]}}, indent=2) + "\n"
+    (root / ".claude/settings.json").write_text(own)
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file() and p.name != "sdlc.yml"}
+    ok(root)
+    sdlc.remove(root)
+    after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    skill = next(p for p in after if p.name == "SKILL.md")
+    assert "verify-demo" in str(skill) and after.pop(skill)
+    assert after == before
+    with pytest.raises(sdlc.TemplateError):
+        sdlc.remove(root)
+
+
+def test_remove_keeps_a_file_the_repo_edited(root):
+    ok(root)
+    path = root / ".github/PULL_REQUEST_TEMPLATE.md"
+    path.write_text(path.read_text() + "\n## Ours\n")
+    gate = root / "scripts/pr-gate/pr_gate.py"
+    gate.write_text(gate.read_text() + "# ours\n")
+    plan = sdlc.remove(root)
+    assert path.exists() and gate.exists() and not (root / "sdlc.lock.json").exists()
+    assert ("kept", "scripts/pr-gate/pr_gate.py") in plan.actions
+
+
+def test_cli_remove_dry_run_writes_nothing(root, capsys):
+    ok(root)
+    before = sorted(p for p in root.rglob("*"))
+    assert main(["template", "remove", "--dry-run"]) == 0
+    assert "nothing removed yet" in capsys.readouterr().out and before == sorted(p for p in root.rglob("*"))
+    assert main(["template", "remove"]) == 0
+    assert not (root / "sdlc.yml").exists() and not (root / "AGENTS.md").exists()

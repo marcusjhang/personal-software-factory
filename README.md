@@ -21,7 +21,7 @@ you own the model.
 - [PLAN.md](./PLAN.md) — the finalised product plan
 - [docs/TECH-SPEC.md](./docs/TECH-SPEC.md) — the full technical specification
 
-> Status: **working implementation, ready to use.** 275 tests, `psf audit` green,
+> Status: **working implementation, ready to use.** 300 tests, `psf audit` green,
 > `psf eval-self` 27/27, `psf eval-gov` 8/8, `psf eval-supervisor` 16/16, multi-repo eval 20/20,
 > real OSS repos **4/4** (cal.com / django / flask), Jev (TypeSafe) advisory layer. See [docs/READY.md](./docs/READY.md) for the
 > honest "what's proven / what's not" page, [LOGBOOK.md](./LOGBOOK.md) and
@@ -154,6 +154,7 @@ newsletter and library repos.
 ```bash
 psf template init --kind web --check "pnpm check"   # writes sdlc.yml and installs
 psf template doctor                                 # finds drift (exit 1)
+psf template remove                                 # takes it out again
 ```
 
 A PR passes only when it has every template section, a test written first (or a reason why not), and three results for

@@ -3,7 +3,9 @@
 <!-- psf:begin sdlc -->
 ## Pull requests
 
-Every change reaches the default branch through a PR with the same structure and the same QA. Follow `docs/SDLC.md`.
+Every change reaches the default branch through a PR with the same structure and the same QA.
+For any change, read and follow `.claude/skills/ship-change/SKILL.md` first (any agent, not only Claude). Commands and rules
+are in `docs/SDLC.md`.
 
 - Work test first: show the test failing, then make it pass.
 - Before `gh pr create`: run the project check, run the changed user flows for real, and get a code review from someone

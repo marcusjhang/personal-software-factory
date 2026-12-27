@@ -1,0 +1,1 @@
+{"name":"canary-web","private":true,"type":"module","scripts":{"check":"node --test","start":"node server.mjs"}}

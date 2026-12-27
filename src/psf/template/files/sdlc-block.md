@@ -32,3 +32,13 @@ with write access count, and the reviewer must differ from the builder. The gate
 default branch, so in step 7 a PR cannot change what judges it. The one exception is the project check: a PR that changes it says
 so with a `Check changed:` line under Verification, and the reviewer judges that change. Receipts prove which commit was judged. They do not prove who the
 reviewer was, so whoever merges reads the evidence.
+
+### Before a release
+Merged PRs do not make a finished product. On the commit you want to release:
+1. `python3 scripts/pr-gate/release.py scan` lists placeholders, unfinished code and controls that do nothing. Fix them.
+   A line that is meant to be there ends with `release-ok: <reason>`.
+2. `python3 scripts/pr-gate/pr_gate.py run-check`
+3. A fresh agent who did not build it uses the product as a new user, from an empty start, following
+   `.claude/skills/@@VERIFY@@/SKILL.md`: set up, every main flow, empty screens, errors. Record what it found:
+   `python3 scripts/pr-gate/release.py record --reviewer <who> --builder <who built> --provider <model> --evidence <folder> --pass new-user="<what was done>" --pass main-flows="..." --pass empty-states="..." --pass error-states="..." --no-serious-bugs`
+4. `python3 scripts/pr-gate/release.py check` must say `ready`.
