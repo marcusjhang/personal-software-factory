@@ -1,0 +1,22 @@
+name: Tally
+options: {bundleIdPrefix: test.psf.canary, deploymentTarget: {iOS: "17.0"}}
+settings: {CODE_SIGNING_ALLOWED: "NO", GENERATE_INFOPLIST_FILE: "YES", SWIFT_VERSION: "5.0"}
+targets:
+  Tally:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings: {INFOPLIST_KEY_UILaunchScreen_Generation: "YES"}
+  TallyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{target: Tally}]
+  TallyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{target: Tally}]
+schemes:
+  Tally: {build: {targets: {Tally: all}}, test: {targets: [TallyTests]}}
+  Flow: {build: {targets: {Tally: all}}, test: {targets: [TallyUITests]}}

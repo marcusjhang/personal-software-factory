@@ -5,6 +5,14 @@
       "owner": "block",
       "sha256": "54b6ce52132d7aea43e8f889247e610ed60890cf15a25b9339b751ebb6c361f7"
     },
+    ".claude/skills/ship-change/SKILL.md": {
+      "owner": "vendored",
+      "sha256": "5c2306ec0c3637964eafe74a5bd3afc74acc1eff88c09b776d7713b53d29b6d1"
+    },
+    ".claude/skills/verify-psf/SKILL.md": {
+      "owner": "seeded",
+      "sha256": "65aaa9aff09122397de61707597c27720f4d8587a81dca43d2c7cff423d422bc"
+    },
     ".github/PULL_REQUEST_TEMPLATE.md": {
       "base": "<!-- Title: type(scope): subject. Keep every heading, in this order. Write `None: <reason>` when one does not apply.\n     Long logs go in a PR comment. The `pr-gate` check fails on a missing, empty or reordered section. -->\nFixes #\n\n## Why\n\n## What changed\n\n## Scope\n\n## Tradeoffs\n\n## Blast Radius\n\n## Verification\n<!-- Tests first: name the test that failed before the change and passes now, or `none, <reason>`. -->\nTests first:\n",
       "owner": "managed",
@@ -17,15 +25,15 @@
     },
     "AGENTS.md": {
       "owner": "block",
-      "sha256": "898126f2fb920f94b9e12ed7242ea7b20b99cfe6d04768562d631c75689a9114"
+      "sha256": "9bf6574a9770d3dad196f87c22d2e10b208d7350df63237b62606ba87c3403ee"
     },
     "REVIEW.md": {
       "owner": "block",
-      "sha256": "bf0fae92f7d67599888d41a309792ed522efedf68c47946388d9fd30180689d0"
+      "sha256": "4d9d2627c9bb8ccb754845579e6373cee2eb1511bdf2a9922fe925f438368aa7"
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "4ef23acdcf33bf48489d1ae25e7afb2560ea1fe303d730b1e26a073f4cdb7ea9"
+      "sha256": "f21050f737b0312a110846337229d24a55a6e2577b871c18e76fb2784db2d668"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",
@@ -34,8 +42,12 @@
     "scripts/pr-gate/pr_gate.py": {
       "owner": "vendored",
       "sha256": "3933047fe9f1be8702988f71596f4f01f80915f8e3ac148553d253f37366eaa5"
+    },
+    "scripts/pr-gate/release.py": {
+      "owner": "vendored",
+      "sha256": "2cf38cadae088da155fc3162ea1a71c4450cfbc59eb36d03e5cccee37896be5e"
     }
   },
   "schema": "psf.sdlc-lock/v1",
-  "template": "0.1.0"
+  "template": "0.2.0"
 }

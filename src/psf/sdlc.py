@@ -5,6 +5,7 @@ Every installed file has an owner, recorded in `sdlc.lock.json`:
 - vendored: the template's bytes. A local edit is drift, and `doctor` fails on it.
 - managed:  the template's text plus the repo's own edits. An upgrade merges three ways.
 - block:    one marked part of a file (or one hook entry in a JSON file). The rest belongs to the repo.
+- seeded:   written once as a start. From then on it belongs to the repo and is never changed or checked, only required.
 
 Everything not in the lock belongs to the repo. `install` plans everything first and writes nothing if any file
 would lose local work. This is separate from `psf.lock.json`, which tracks the optional `factory/` pipeline.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -23,9 +25,10 @@ from .upgrade import _merge
 LOCK_REL = "sdlc.lock.json"
 LOCK_SCHEMA = "psf.sdlc-lock/v1"
 TEMPLATE = Path(__file__).parent / "template"
-VENDORED, MANAGED, BLOCK = "vendored", "managed", "block"
+VENDORED, MANAGED, BLOCK, SEEDED = "vendored", "managed", "block", "seeded"
 SETTINGS_REL = ".claude/settings.json"
 HOOK_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR"/scripts/pr-gate/pr_gate.py hook'
+BLOCK_HEADINGS = ("# AGENTS.md", "# Code review rules", "# How changes get made")
 BEGIN, END = "<!-- psf:begin sdlc -->", "<!-- psf:end sdlc -->"
 
 
@@ -62,12 +65,21 @@ def _template(name: str) -> str:
     return (TEMPLATE / "files" / name).read_text(encoding="utf-8")
 
 
+def _verify_skill(a: Adapter) -> str:
+    how = dict(part.split("\n", 1) for part in _template("verify-how.md").split("=== ")[1:])[a.kind].strip()
+    shots = f"Name each screenshot `<surface>-<flow>.png`. Every surface needs one: {', '.join(a.surfaces)}." \
+        if a.screenshots else "Save the commands you ran and their full output."
+    return _template("verify-common.md").replace("@@HOW@@", how).replace("@@SHOTS@@", shots) \
+        .replace("@@VERIFY@@", f"verify-{a.project}").replace("@@PROJECT@@", a.project)
+
+
 def render(a: Adapter) -> list[Item]:
     """Every file the template puts in this repo, with its owner."""
     sdlc = _template("sdlc-block.md")
     checks = [f"`{c}`" for c in a.check] or [f"CI check `{c}` on the head commit" for c in a.ci_checks]
     for key, value in {
         "@@KIND@@": a.kind,
+        "@@VERIFY@@": f"verify-{a.project}",
         "@@CHECK@@": ", then ".join(checks),
         "@@SURFACES@@": ", ".join(a.surfaces),
         "@@SCREENSHOTS@@": (f"Each needs a screenshot named `<surface>-<flow>.png`, for example `{a.surfaces[0]}-home.png`."
@@ -77,6 +89,10 @@ def render(a: Adapter) -> list[Item]:
         sdlc = sdlc.replace(key, value)
     items = [
         Item("scripts/pr-gate/pr_gate.py", VENDORED, _template("pr_gate.py")),
+        Item("scripts/pr-gate/release.py", VENDORED, _template("release.py")),
+        Item(".claude/skills/ship-change/SKILL.md", VENDORED,
+             _template("ship-skill.md").replace("@@VERIFY@@", f"verify-{a.project}")),
+        Item(f".claude/skills/verify-{a.project}/SKILL.md", SEEDED, _verify_skill(a)),
         Item("scripts/pr-gate/config.json", VENDORED, json.dumps(a.gate_config(), indent=2) + "\n"),
         Item(".github/PULL_REQUEST_TEMPLATE.md", MANAGED, _template("PULL_REQUEST_TEMPLATE.md")),
         Item(".github/PULL_REQUEST_TEMPLATE/tiny.md", MANAGED, _template("tiny.md")),
@@ -111,6 +127,38 @@ def set_block(text: str | None, item: Item) -> str:
     if at:
         return text[:at[0]] + content + text[at[1]:]
     return text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"{BEGIN}{content}{END}\n"
+
+
+def drop_block(text: str) -> str | None:
+    """The file without the block. None when nothing of the repo's own is left."""
+    at = find_block(text)
+    if at is None:
+        return text
+    before, after = text[:at[0] - len(BEGIN)].rstrip("\n"), text[at[1] + len(END):].lstrip("\n")
+    rest = "\n\n".join(part for part in (before, after) if part.strip())
+    own = [line for line in rest.splitlines() if line.strip()]
+    return None if not own or own in ([h] for h in BLOCK_HEADINGS) else rest.rstrip("\n") + "\n"
+
+
+def drop_hook(text: str) -> str | None:
+    data = _settings(text)
+    kept = []
+    for entry in data.get("hooks", {}).get("PreToolUse", []):
+        hooks = entry.get("hooks") if isinstance(entry, dict) else None
+        if isinstance(hooks, list) and any(isinstance(h, dict) and h.get("command") == HOOK_COMMAND for h in hooks):
+            hooks = [h for h in hooks if not (isinstance(h, dict) and h.get("command") == HOOK_COMMAND)]
+            if hooks:
+                kept.append({**entry, "hooks": hooks})
+        else:
+            kept.append(entry)
+    if kept == data.get("hooks", {}).get("PreToolUse", []):
+        return text
+    data["hooks"]["PreToolUse"] = kept
+    if not kept:
+        del data["hooks"]["PreToolUse"]
+    if not data["hooks"]:
+        del data["hooks"]
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n" if data else None
 
 
 def _settings(text: str) -> dict:
@@ -161,7 +209,7 @@ def read_lock(root: Path) -> dict | None:
         parts = PurePosixPath(rel)
         if parts.is_absolute() or ".." in parts.parts or "\\" in rel:
             raise TemplateError(f"{LOCK_REL} names a path outside the repo: {rel}")
-        if not isinstance(entry, dict) or entry.get("owner") not in (VENDORED, MANAGED, BLOCK) \
+        if not isinstance(entry, dict) or entry.get("owner") not in (VENDORED, MANAGED, BLOCK, SEEDED) \
                 or not isinstance(entry.get("sha256"), str) \
                 or (entry["owner"] == MANAGED and not isinstance(entry.get("base"), str)):
             raise TemplateError(f"{LOCK_REL} has a malformed entry for {rel}")
@@ -186,6 +234,8 @@ def _plan_item(item: Item, mine: str | None, old: dict | None, force: bool, keep
     """(action, new file text or None for no write). Raises when the repo's own work would be lost."""
     if item.path == SETTINGS_REL:
         new = add_hook(mine)
+    elif item.owner == SEEDED:
+        new = item.text if mine is None else mine
     elif item.owner == BLOCK:
         at = find_block(mine) if mine is not None else None
         if at and not force:
@@ -242,7 +292,7 @@ def plan_install(root: Path, *, force: bool = False, keep_mine: bool = False) ->
         except TemplateError as e:
             plan.problems.append(f"{rel} {e}")
             continue
-        if mine is not None and before[rel]["owner"] != BLOCK and sha(mine) == before[rel]["sha256"]:
+        if mine is not None and before[rel]["owner"] in (VENDORED, MANAGED) and sha(mine) == before[rel]["sha256"]:
             plan.deletes.append(rel)
             plan.actions.append(("removed", rel))
         else:
@@ -256,21 +306,62 @@ def _adapter_sha(root: Path) -> str:
     return hashlib.sha256((root / ADAPTER_REL).read_bytes()).hexdigest()
 
 
+def plan_remove(root: Path) -> Plan:
+    """Take the template out again. Edited and seeded files stay, as the repo's own."""
+    root, plan = Path(root), Plan()
+    lock = read_lock(root)
+    if lock is None:
+        raise TemplateError("the SDLC template is not installed here")
+    for rel, entry in sorted(lock["files"].items()):
+        mine = _read(root, rel)
+        if mine is None:
+            continue
+        action = "kept"
+        if rel == SETTINGS_REL:
+            new = drop_hook(mine)
+        elif entry["owner"] == BLOCK:
+            at = find_block(mine)
+            own_edit = at is not None and sha(mine[at[0]:at[1]].strip()) != entry["sha256"]
+            new = mine if own_edit else drop_block(mine)
+        else:
+            new = None if entry["owner"] != SEEDED and sha(mine) == entry["sha256"] else mine
+        if new is None:
+            plan.deletes.append(rel)
+            action = "removed"
+        elif new != mine:
+            plan.writes[rel] = new
+            action = "updated"
+        plan.actions.append((action, rel))
+    plan.deletes += [rel for rel in (LOCK_REL, ADAPTER_REL) if (root / rel).exists()]
+    plan.actions += [("removed", rel) for rel in plan.deletes if rel in (LOCK_REL, ADAPTER_REL)]
+    return plan
+
+
+def remove(root: Path) -> Plan:
+    plan = plan_remove(root)
+    _apply(Path(root), plan.writes, plan.deletes)
+    return plan
+
+
 def install(root: Path, *, force: bool = False, keep_mine: bool = False) -> Plan:
     """Apply a plan completely or not at all."""
     root = Path(root)
     plan = plan_install(root, force=force, keep_mine=keep_mine)
     if plan.problems:
         return plan
-    writes = {**plan.writes, LOCK_REL: json.dumps(plan.lock, indent=2, sort_keys=True) + "\n"}
-    touched = [*writes, *plan.deletes]
+    _apply(root, {**plan.writes, LOCK_REL: json.dumps(plan.lock, indent=2, sort_keys=True) + "\n"}, plan.deletes)
+    return plan
+
+
+def _apply(root: Path, writes: dict[str, str], deletes: list[str]) -> None:
+    touched = [*writes, *deletes]
     backup = {rel: (root / rel).read_bytes() if (root / rel).exists() else None for rel in touched}
     try:
         for rel, text in writes.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text.encode("utf-8"))
-        for rel in plan.deletes:
+        for rel in deletes:
             (root / rel).unlink()
     except OSError as e:
         for rel, data in backup.items():
@@ -279,7 +370,14 @@ def install(root: Path, *, force: bool = False, keep_mine: bool = False) -> Plan
             elif (root / rel).exists():
                 (root / rel).unlink()
         raise TemplateError(f"nothing was changed: {e}") from e
-    return plan
+    for rel in deletes:                    # drop folders this emptied
+        folder = (root / rel).parent
+        while folder != root:
+            if folder.is_dir():
+                if any(folder.iterdir()):
+                    break
+                folder.rmdir()
+            folder = folder.parent
 
 
 # --- doctor -------------------------------------------------------------------------------------------------------
@@ -289,6 +387,24 @@ class Finding:
     level: str      # error | info
     path: str
     message: str
+
+
+def _imports(path: Path, target: Path) -> bool:
+    """Does this file import the target? Imports resolve from the file's own folder and do not count inside code."""
+    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", path.read_text(encoding="utf-8", errors="replace"))
+    return any((path.parent / ref.rstrip(".,;:)")).resolve() == target.resolve() for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text))
+
+
+def unread_rules(root: Path) -> str | None:
+    """Claude Code reads AGENTS.md by itself only when the repo has no CLAUDE.md. A personal CLAUDE.local.md is not judged."""
+    root = Path(root)
+    rules = root / "AGENTS.md"
+    files = {rel: root / rel for rel in ("CLAUDE.md", ".claude/CLAUDE.md") if (root / rel).is_file()}
+    if not files or any(p.resolve() == rules.resolve() or _imports(p, rules) for p in files.values()):
+        return None
+    rel = next(iter(files))
+    line = "@AGENTS.md" if rel == "CLAUDE.md" else "@../AGENTS.md"
+    return f"{rel} hides AGENTS.md from Claude Code; add the line `{line}` to it"
 
 
 def doctor(root: Path) -> list[Finding]:
@@ -301,6 +417,8 @@ def doctor(root: Path) -> list[Finding]:
     if lock is None:
         return [Finding("error", LOCK_REL, "the SDLC template is not installed; run `psf template init`")]
     out, adapter = [], None
+    if unread_rules(root):
+        out.append(Finding("error", "AGENTS.md", unread_rules(root)))
     try:
         adapter = load_adapter(root)
         if _adapter_sha(root) != lock.get("adapter_sha256"):
@@ -323,8 +441,9 @@ def doctor(root: Path) -> list[Finding]:
                 out.append(Finding("info", rel, f"lacks headings the pr-gate requires: {', '.join(lost)}"))
     if adapter and lock.get("template") == template_version():
         # The lock itself can be edited. With the same template at hand, compare it with what it should say.
-        want = {i.path: (i.owner, _item_sha(i)) for i in render(adapter)}
-        have = {rel: (e["owner"], e["sha256"]) for rel, e in lock["files"].items()}
+        # A seeded file's hash only says how it started, which an older template may have done differently.
+        want = {i.path: (i.owner, i.owner == SEEDED or _item_sha(i)) for i in render(adapter)}
+        have = {rel: (e["owner"], e["owner"] == SEEDED or e["sha256"]) for rel, e in lock["files"].items()}
         for rel in sorted(set(want) | set(have)):
             if want.get(rel) != have.get(rel):
                 out.append(Finding("error", LOCK_REL, f"is wrong about {rel}; run `psf template install --force`"))
@@ -348,6 +467,8 @@ def _drift(rel: str, entry: dict, mine: str | None) -> str | None:
         return "is missing; run `psf template install`"
     if rel == SETTINGS_REL:
         return None if has_hook(mine) else "the pr-gate hook is missing"
+    if entry["owner"] == SEEDED:
+        return None
     if entry["owner"] == VENDORED:
         return None if sha(mine) == entry["sha256"] else "was edited, but the template owns it; undo it, or run `psf template install --force`"
     if entry["owner"] == BLOCK:

@@ -241,3 +241,104 @@ def test_psf_uses_its_own_current_template():
     assert errors(repo) == []
     plan = sdlc.plan_install(repo)
     assert plan.problems == [] and {a for a, _ in plan.actions} == {"unchanged"}, "run `psf template install`"
+
+
+def test_a_seeded_skill_belongs_to_the_repo_but_must_exist(root):
+    ok(root)
+    skill = root / ".claude/skills/verify-demo/SKILL.md"
+    assert "390" in skill.read_text() and "`<surface>-<flow>.png`" in skill.read_text()
+    skill.write_text("mine\n")
+    ok(root, force=True)
+    assert skill.read_text() == "mine\n" and errors(root) == []
+    skill.unlink()
+    assert any("verify-demo" in e for e in errors(root))
+    ok(root)
+    assert skill.exists()
+
+
+@pytest.mark.parametrize("kind", ["web", "mac-app", "ios-app", "python", "newsletter", "library"])
+def test_every_kind_gets_complete_skills(kind):
+    items = sdlc.render(parse_adapter(starter("demo", kind, ["check"], "local")))
+    skills = [i.text for i in items if i.path.endswith("SKILL.md")]
+    assert len(skills) == 2 and all(t.startswith("---\nname: ") for t in skills)
+    assert not [i.path for i in items if "@@" in i.text]
+    assert "## 2. Run it" in skills[1] or "## 2. Run it" in skills[0]
+
+
+def test_remove_gives_the_repo_back_as_it_was(root):
+    (root / "AGENTS.md").write_text("# Mine\n\nHouse rules.\n\n## After\n\nMore.\n")
+    (root / ".claude").mkdir()
+    own = json.dumps({"hooks": {"Stop": [], "PreToolUse": [{"matcher": "Edit", "hooks": []}]}}, indent=2) + "\n"
+    (root / ".claude/settings.json").write_text(own)
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file() and p.name != "sdlc.yml"}
+    ok(root)
+    sdlc.remove(root)
+    after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    skill = next(p for p in after if p.name == "SKILL.md")
+    assert "verify-demo" in str(skill) and after.pop(skill)
+    assert after == before
+    with pytest.raises(sdlc.TemplateError):
+        sdlc.remove(root)
+
+
+def test_remove_keeps_a_file_the_repo_edited(root):
+    ok(root)
+    path = root / ".github/PULL_REQUEST_TEMPLATE.md"
+    path.write_text(path.read_text() + "\n## Ours\n")
+    gate = root / "scripts/pr-gate/pr_gate.py"
+    gate.write_text(gate.read_text() + "# ours\n")
+    plan = sdlc.remove(root)
+    assert path.exists() and gate.exists() and not (root / "sdlc.lock.json").exists()
+    assert ("kept", "scripts/pr-gate/pr_gate.py") in plan.actions
+
+
+def test_cli_remove_dry_run_writes_nothing(root, capsys):
+    ok(root)
+    before = sorted(p for p in root.rglob("*"))
+    assert main(["template", "remove", "--dry-run"]) == 0
+    assert "nothing removed yet" in capsys.readouterr().out and before == sorted(p for p in root.rglob("*"))
+    assert main(["template", "remove"]) == 0
+    assert not (root / "sdlc.yml").exists() and not (root / "AGENTS.md").exists()
+
+
+def test_a_claude_md_that_hides_the_rules_is_an_error(root, capsys):
+    (root / "CLAUDE.md").write_text("# Mine\n")
+    assert main(["template", "install"]) == 0
+    assert "hides AGENTS.md" in capsys.readouterr().out
+    assert any("hides AGENTS.md" in e for e in errors(root))
+    (root / "CLAUDE.md").write_text("# Mine\n@AGENTS.md\n")
+    assert errors(root) == []
+    (root / "CLAUDE.md").unlink()
+    (root / "CLAUDE.md").symlink_to("AGENTS.md")
+    assert errors(root) == []
+
+
+def test_remove_keeps_text_added_inside_a_block(root):
+    ok(root)
+    path = root / "AGENTS.md"
+    path.write_text(path.read_text().replace(sdlc.END, "- Our house rule.\n" + sdlc.END))
+    assert ("kept", "AGENTS.md") in sdlc.remove(root).actions
+    assert "Our house rule." in path.read_text()
+
+
+def test_the_tiny_path_in_the_skill_still_runs_the_checks(root):
+    ok(root)
+    text = (root / ".claude/skills/ship-change/SKILL.md").read_text()
+    assert "then do step 4" in text and "--label size:tiny" in text
+
+
+@pytest.mark.parametrize("rel,text,hidden", [
+    (".claude/CLAUDE.md", "@AGENTS.md\n", True), (".claude/CLAUDE.md", "@../AGENTS.md\n", False),
+    ("CLAUDE.md", "@../AGENTS.md\n", True), ("CLAUDE.md", "See @./AGENTS.md.\n", False),
+    ("CLAUDE.md", "```\n@AGENTS.md\n```\n", True), ("CLAUDE.md", "use `@AGENTS.md`\n", True),
+])
+def test_imports_resolve_from_their_own_file(root, rel, text, hidden):
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / rel).write_text(text)
+    (root / "CLAUDE.local.md").write_text("@AGENTS.md\n")
+    ok(root)
+    message = sdlc.unread_rules(root)
+    assert bool(message) is hidden
+    if hidden:      # following the advice must fix it
+        (root / rel).write_text(text + "\n" + message.split("`")[1] + "\n")
+        assert sdlc.unread_rules(root) is None

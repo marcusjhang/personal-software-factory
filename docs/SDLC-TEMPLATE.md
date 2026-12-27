@@ -10,6 +10,7 @@ psf template init --kind python --check "pytest -q"   # new repo: writes sdlc.ym
 psf template install                                  # after editing sdlc.yml, or after upgrading psf
 psf template install --dry-run                        # show the plan
 psf template doctor [--json]                          # exit 1 when an installed file drifted
+psf template remove [--dry-run]                       # take it out again; your own text stays
 ```
 
 Commit everything it writes, including `sdlc.lock.json`.
@@ -18,11 +19,16 @@ Commit everything it writes, including `sdlc.lock.json`.
 
 | File | Owner | Your edits |
 |---|---|---|
-| `scripts/pr-gate/pr_gate.py`, `config.json` | vendored | not allowed; `doctor` fails |
+| `.claude/skills/ship-change/SKILL.md`: the way from a request to a ready PR | vendored | not allowed |
+| `.claude/skills/verify-<project>/SKILL.md`: how to use this product as its user does | seeded | yours from the start |
+| `scripts/pr-gate/pr_gate.py`, `release.py`, `config.json` | vendored | not allowed; `doctor` fails |
 | `.github/workflows/pr-gate.yml` (only with `runner: actions`) | vendored | not allowed |
 | `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE/tiny.md` | managed | kept; upgrades merge three ways |
 | a marked part of `AGENTS.md`, `REVIEW.md`, `docs/SDLC.md` | block | free outside the markers |
 | one hook in `.claude/settings.json` | block | everything else in the file is yours |
+
+If the repo has a `CLAUDE.md`, it must contain the line `@AGENTS.md` (`@../AGENTS.md` in `.claude/CLAUDE.md`); without it Claude Code never reads the rules, and
+`doctor` fails. After changing the surfaces in `sdlc.yml`, update your verify skill by hand: it is yours.
 
 If an install would lose local work, it writes nothing and names the file. `--keep-mine` keeps your PR template;
 `--force` takes the template's version.
@@ -41,6 +47,32 @@ If an install would lose local work, it writes nothing and names the file. `--ke
 
 The installed `docs/SDLC.md` has the commands. `sdlc.yml` decides the surfaces: `web` needs phone and desktop
 screenshots, `mac-app` the app, `ios-app` an iPhone, `newsletter` the email. `python` and `library` need command output.
+
+## Upgrade, roll back, remove
+
+- Upgrade: update psf, run `psf template install`, commit. That commit holds the whole upgrade.
+- Roll back: `git revert` that commit. The repo is then exactly as it was, lock included.
+- Remove: `psf template remove`. It deletes what the template owns and its marked blocks. Files you edited and the verify
+  skill stay.
+
+## Before a release
+
+A set of merged PRs is not a finished product. `scripts/pr-gate/release.py check` says `ready` for a commit only when:
+- no shipped file has placeholder text, unfinished code, a control that does nothing or a sample address
+  (`release-ok: <reason>` on the line, or a line in `release-ok.txt`, allows one);
+- the project check passed on that commit (read from GitHub when it runs in CI);
+- someone who did not build it used the product as a new user and recorded: first setup, main flows, empty states, error
+  states, and that no serious bug is known.
+
+The scan matches known patterns only. The new-user pass is what finds the rest.
+
+## How this is proven
+
+`uv run python scripts/prove_factory.py` runs everything above on five real example repos in `canaries/`: a web app, a
+Python command, a newsletter, a Mac app and an iOS app. For each it installs the last release, upgrades, rolls back and
+removes; runs the real project check and drives the product (browser, simulator, app window or command); then checks that
+complete PRs pass and that PRs with one rule broken are blocked for that reason only. It needs a Mac with Xcode, XcodeGen,
+Node and uv, and permission for the terminal to control and record the screen. It posts nothing.
 
 ## Local first, Actions optional
 

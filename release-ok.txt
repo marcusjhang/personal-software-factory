@@ -1,0 +1,4 @@
+# The release check's own patterns.
+src/psf/template/files/release.py | placeholder text | the name of a rule
+src/psf/template/files/release.py | not implemented | part of a pattern
+src/psf/template/files/release.py | lorem ipsum | part of a pattern

@@ -181,7 +181,7 @@ def cmd_upgrade(args) -> int:
 
 
 def cmd_template(args) -> int:
-    """The shared SDLC template: init | install | doctor."""
+    """The shared SDLC template: init | install | doctor | remove."""
     from . import adapter as ad, sdlc
 
     root, created = Path("."), None
@@ -214,6 +214,12 @@ def cmd_template(args) -> int:
             ad.parse_adapter(text)
             path.write_text(text, encoding="utf-8")
             created = path
+        if args.action == "remove":
+            plan = sdlc.plan_remove(root) if args.dry_run else sdlc.remove(root)
+            for action, path in plan.actions:
+                print(f"  {action:8} {path}")
+            print("template: " + ("nothing removed yet (dry run)" if args.dry_run else "removed; review the diff and commit"))
+            return 0
         if args.dry_run:
             plan = sdlc.plan_install(root, force=args.force, keep_mine=args.keep_mine)
         else:
@@ -239,6 +245,8 @@ def cmd_template(args) -> int:
     print(f"template {plan.lock['template']}: {'planned' if args.dry_run else 'installed'}")
     if ("updated", "scripts/pr-gate/config.json") in plan.actions:
         print("If the project check changed, the PR needs `Check changed: <old, new and why>` under Verification.")
+    if sdlc.unread_rules(root):
+        print(f"To do: {sdlc.unread_rules(root)}")
     return 0
 
 
@@ -1027,14 +1035,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_upgrade)
 
     s = sub.add_parser("template", help="the shared SDLC template: same PR structure and QA in every repo")
-    s.add_argument("action", choices=["init", "install", "doctor"],
-                   help="init: write sdlc.yml and install; install: apply or upgrade; doctor: check for drift")
+    s.add_argument("action", choices=["init", "install", "doctor", "remove"],
+                   help="init: write sdlc.yml and install; install: apply or upgrade; doctor: check for drift; remove: take it out, keeping your own text")
     s.add_argument("--kind", choices=["web", "mac-app", "ios-app", "python", "newsletter", "library"], help="init: what the repo is")
     s.add_argument("--check", action="append", default=[], help="init: a command of the project check (repeat)")
     s.add_argument("--project", help="init: short project name (default: the folder name)")
     s.add_argument("--runner", choices=["local", "actions"], default="local",
                    help="init: actions also judges every push in GitHub Actions (uses minutes)")
-    s.add_argument("--dry-run", action="store_true", help="install: show the plan, write nothing")
+    s.add_argument("--dry-run", action="store_true", help="install, remove: show the plan, write nothing")
     s.add_argument("--force", action="store_true", help="replace local edits that block the install")
     s.add_argument("--keep-mine", action="store_true",
                    help="keep your version of a PR template that clashes, and count it as merged")

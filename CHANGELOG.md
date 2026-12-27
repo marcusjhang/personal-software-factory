@@ -2,6 +2,24 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.0 — 2026-12-27
+
+Second part of the shared SDLC template (template 0.2.0). Evidence is in the PR.
+
+### Added
+- **`ship-change` skill**: one short process from a request to a ready PR, for any agent. It maps what a change touches and
+  the unspoken cases before building, then runs a fresh reviewer and a fresh verifier side by side.
+- **`verify-<project>` skill**: how to use this product as its user does, started per repo type and then owned by the repo.
+- **`scripts/pr-gate/release.py`**: a release check for placeholders, unfinished code, dead controls, new-user setup, empty
+  and error states, and known serious bugs.
+- **`psf template remove`**.
+- `psf template doctor` fails when a `CLAUDE.md` hides `AGENTS.md`, and so the rules, from Claude Code.
+- **`scripts/prove_factory.py`** and `canaries/`: installs, upgrades, rolls back, removes and uses the template on five real
+  repos, and breaks 28 or 29 PR rules one at a time on each.
+
+### Changed
+- `REVIEW.md` tells the reviewer how to look for a bug, and counts a missed part of the request as Important.
+
 ## 0.3.0 — 2026-12-27
 
 Verified and merged by sidework.software-builder. First part of the shared SDLC template (T1 and the PR gate). Evidence is
