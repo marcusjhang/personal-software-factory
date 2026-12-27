@@ -639,6 +639,17 @@ def is_pr_create(command: str) -> bool:
     return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", command) is not None
 
 
+def first_cd(command: str) -> str:
+    """The folder of a `cd` that starts the command, or "" without one. Stops when only a shell could tell the folder."""
+    cd = re.match(r"""\s*cd[ \t]+(?:--[ \t]+)?("[^"]*"|'[^']*'|(?:\\.|[^\s;&|"'\\])+)([^;&|\n]*)""", command)
+    if not cd:
+        return ""
+    folder, rest = cd.groups()
+    if (folder[0] != "'" and re.search(r"[$`]", folder)) or re.search(r"[$`]", rest) or rest[:1].strip():
+        raise GateError(f"cannot tell which folder `{cd.group(0).strip()}` means; write the folder out")
+    return folder[1:-1] if folder[0] in "\"'" else os.path.expanduser(re.sub(r"\\(.)", r"\1", folder))
+
+
 def cmd_hook(_args) -> int:
     """Claude Code PreToolUse hook. Exit 2 blocks `gh pr create` and shows the reason to the agent."""
     try:
@@ -650,12 +661,7 @@ def cmd_hook(_args) -> int:
         return 0
     try:
         cwd = Path(event.get("cwd") or ".")
-        unknown = re.match(r"\s*cd\s+[^;&]*[$`]", re.sub(r"'[^']*'", "", command))     # plain letters in single quotes
-        if unknown:
-            raise GateError(f"cannot tell which folder `{unknown.group(0).strip()}...` means; write the folder out")
-        moved = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*(?:&&|;)", command)
-        if moved:
-            cwd = cwd / os.path.expanduser(moved.group(1).strip("\"'"))
+        cwd = cwd / first_cd(command)
         if not uses_gate(cwd):
             return 0
         cfg, sha = local_config(cwd), head_sha(cwd)

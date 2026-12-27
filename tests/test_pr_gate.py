@@ -581,7 +581,16 @@ def test_the_hook_does_not_guess_a_computed_folder(repo):
     for target in ("$(echo /other)", "`echo /other`", '"$(echo /a && echo /b)"', "~/x$Y"):
         p = repo.hook(f"cd {target} && gh pr create")
         assert p.returncode == 2 and "write the folder out" in p.stderr, target
-    odd = repo.root / "a$b"
-    odd.mkdir()
-    assert repo.hook("cd 'a$b' && gh pr create").returncode == 0
-    assert repo.hook('gh pr create --title "$T"').returncode == 0
+    for name in ("a$b", "it's", "two words"):
+        (repo.root / name).mkdir()
+    for command in ("cd 'a$b' && gh pr create", 'gh pr create --title "$T"', f'cd {repo.root}\ngh pr create --title "$T"',
+                    f'cd {repo.root}\ngh pr create --body "$(cat <<\'EOF\'\nx\nEOF\n)"', f'cd {repo.root} || exit 1\ngh pr create --body "$B"',
+                    "cd \"it's\" && gh pr create --title 'pay $5'", "cd two\\ words; gh pr create", "cd -- 'two words' && gh pr create",
+                    f"cd {repo.root} 2>/dev/null && gh pr create"):
+        p = repo.hook(command)
+        assert p.returncode == 0, (command, p.stderr)
+    for command in ("cd /no/such/folder\ngh pr create", "cd 'a'$B && gh pr create", 'cd "a"/b && gh pr create'):
+        assert repo.hook(command).returncode == 2, command
+    # a `cd` on its own line counts: here the other checkout has no results yet
+    repo.sh("git", "worktree", "add", "-q", "--detach", str(repo.tmp / "tree"), "HEAD~1")
+    assert repo.hook(f"cd {repo.tmp / 'tree'}\ngh pr create").returncode == 2

@@ -16,7 +16,7 @@ Small fixes found while the factory was tested (template 0.2.1). Evidence is in 
 - A result is refused while files are marked `assume-unchanged` or `skip-worktree`, which hides changes from git. A sparse
   checkout is refused for the same reason: its result would not describe the whole commit.
 - The PR hook says what to do when `cd "$VAR"` hides which folder is meant, and no longer judges the wrong folder after
-  `cd $(...)`.
+  `cd $(...)` or after a `cd` on its own line.
 
 ## 0.4.0 — 2026-12-27
 
