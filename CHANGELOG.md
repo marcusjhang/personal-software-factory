@@ -2,6 +2,22 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.1 — 2026-12-28
+
+Small fixes found while the factory was tested (template 0.2.1). Evidence is in the PR.
+
+### Fixed
+- `psf template doctor` works from a folder inside the repo.
+- `psf template init` accepts project names that look like other YAML values, such as `123` or `yes`.
+- `doctor` follows `CLAUDE.md` imports through other files, up to Claude Code's four hops.
+- Installing and removing the hook keeps the indent and final line break of `.claude/settings.json`.
+- `run-check` no longer leaves Python cache folders that make the commit look changed.
+- The release check finds a visible TODO, TBD or FIXME in HTML pages.
+- A result is refused while files are marked `assume-unchanged` or `skip-worktree`, which hides changes from git. A sparse
+  checkout is refused for the same reason: its result would not describe the whole commit.
+- The PR hook says what to do when `cd "$VAR"` hides which folder is meant, and no longer judges the wrong folder after
+  `cd $(...)` or after a `cd` on its own line.
+
 ## 0.4.0 — 2026-12-27
 
 Second part of the shared SDLC template (template 0.2.0). Evidence is in the PR.

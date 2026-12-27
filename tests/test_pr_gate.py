@@ -548,3 +548,49 @@ def test_the_hook_leaves_other_repos_alone(repo):
         assert repo.hook(f"cd {target} && gh pr create --fill").returncode == 2, target
     repo.sh("git", "rm", "-q", "scripts/pr-gate/config.json")
     assert repo.hook("gh pr create").returncode == 2                      # removing the config here is no way out
+
+
+def test_the_hook_says_what_to_do_about_a_folder_it_cannot_read(repo):
+    p = repo.hook('cd "$WT" && gh pr create')
+    assert p.returncode == 2 and "write the folder out" in p.stderr
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+@pytest.mark.parametrize("change", ["none", "edit", "delete", "dead link"])
+def test_changes_hidden_from_git_stop_a_result(repo, flag, change):
+    name = "app.py" if (repo.root / "app.py").exists() else repo.sh("git", "ls-files").splitlines()[-1]
+    path, before = repo.root / name, (repo.root / name).read_bytes()
+    repo.sh("git", "update-index", flag, name)
+    if change == "edit":
+        path.write_text("other")
+    elif change != "none":
+        path.unlink()
+        if change == "dead link":
+            path.symlink_to("nowhere")
+    p = repo.gate("run-check")
+    assert p.returncode != 0 and name in p.stderr and "hidden" in p.stderr
+    path.unlink(missing_ok=True)
+    path.write_bytes(before)
+    repo.sh("git", "update-index", flag.replace("--", "--no-"), name)
+    assert repo.gate("run-check").returncode == 0
+
+
+def test_the_hook_does_not_guess_a_computed_folder(repo):
+    repo.record_all()
+    assert repo.hook("gh pr create").returncode == 0
+    for target in ("$(echo /other)", "`echo /other`", '"$(echo /a && echo /b)"', "~/x$Y"):
+        p = repo.hook(f"cd {target} && gh pr create")
+        assert p.returncode == 2 and "write the folder out" in p.stderr, target
+    for name in ("a$b", "it's", "two words"):
+        (repo.root / name).mkdir()
+    for command in ("cd 'a$b' && gh pr create", 'gh pr create --title "$T"', f'cd {repo.root}\ngh pr create --title "$T"',
+                    f'cd {repo.root}\ngh pr create --body "$(cat <<\'EOF\'\nx\nEOF\n)"', f'cd {repo.root} || exit 1\ngh pr create --body "$B"',
+                    "cd \"it's\" && gh pr create --title 'pay $5'", "cd two\\ words; gh pr create", "cd -- 'two words' && gh pr create",
+                    f"cd {repo.root} 2>/dev/null && gh pr create"):
+        p = repo.hook(command)
+        assert p.returncode == 0, (command, p.stderr)
+    for command in ("cd /no/such/folder\ngh pr create", "cd 'a'$B && gh pr create", 'cd "a"/b && gh pr create'):
+        assert repo.hook(command).returncode == 2, command
+    # a `cd` on its own line counts: here the other checkout has no results yet
+    repo.sh("git", "worktree", "add", "-q", "--detach", str(repo.tmp / "tree"), "HEAD~1")
+    assert repo.hook(f"cd {repo.tmp / 'tree'}\ngh pr create").returncode == 2

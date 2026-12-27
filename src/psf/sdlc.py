@@ -158,7 +158,7 @@ def drop_hook(text: str) -> str | None:
         del data["hooks"]["PreToolUse"]
     if not data["hooks"]:
         del data["hooks"]
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n" if data else None
+    return _dump(data, text) if data else None
 
 
 def _settings(text: str) -> dict:
@@ -170,6 +170,14 @@ def _settings(text: str) -> dict:
             or not isinstance(data.get("hooks", {}).get("PreToolUse", []), list):
         raise TemplateError("unexpected `hooks` shape")
     return data
+
+
+def _dump(data: dict, like: str = "") -> str:
+    """JSON with the indent and last line break of the text it replaces."""
+    indent = re.search(r"^([ \t]+)\S", like, re.M)
+    one_line = like.strip() not in ("", "{}") and "\n" not in like.strip()
+    text = json.dumps(data, indent=None if one_line else indent.group(1) if indent else 2, ensure_ascii=False)
+    return text + ("\n" if not like or like.endswith("\n") else "")
 
 
 def has_hook(text: str) -> bool:
@@ -189,7 +197,7 @@ def add_hook(text: str | None) -> str:
     data = _settings(text) if text is not None else {}
     data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
         {"matcher": "Bash", "hooks": [{"type": "command", "command": HOOK_COMMAND}]})
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _dump(data, text or "")
 
 
 # --- lock ---------------------------------------------------------------------------------------------------------
@@ -390,9 +398,29 @@ class Finding:
 
 
 def _imports(path: Path, target: Path) -> bool:
-    """Does this file import the target? Imports resolve from the file's own folder and do not count inside code."""
-    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", path.read_text(encoding="utf-8", errors="replace"))
-    return any((path.parent / ref.rstrip(".,;:)")).resolve() == target.resolve() for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text))
+    """Does this file import the target, itself or through others? Claude Code follows four hops.
+
+    Imports resolve from the file's own folder and do not count inside code.
+    """
+    target, now, seen = target.resolve(), {path}, set()
+    for _hop in range(4):
+        found = set()
+        for file in now:
+            try:
+                text = file.read_text(encoding="utf-8", errors="replace")
+            except OSError:                    # a dead link, a folder or an unreadable file imports nothing
+                continue
+            text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", text)
+            for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text):
+                try:
+                    found.add((file.parent / ref.rstrip(".,;:)")).resolve())
+                except (OSError, RuntimeError, ValueError):     # a link that points to itself, or no path at all
+                    continue
+        if target in found:
+            return True
+        seen |= now
+        now = found - seen
+    return False
 
 
 def unread_rules(root: Path) -> str | None:

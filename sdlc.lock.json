@@ -41,13 +41,13 @@
     },
     "scripts/pr-gate/pr_gate.py": {
       "owner": "vendored",
-      "sha256": "3933047fe9f1be8702988f71596f4f01f80915f8e3ac148553d253f37366eaa5"
+      "sha256": "2d163220bd716bdd0a290ce9ff8e42a0c67725bedffe168a8ea4c0f93aac4cec"
     },
     "scripts/pr-gate/release.py": {
       "owner": "vendored",
-      "sha256": "2cf38cadae088da155fc3162ea1a71c4450cfbc59eb36d03e5cccee37896be5e"
+      "sha256": "965e131e9a4824665a3823f3b8e9b4c0bb68b21802c75550a8cc7c4559d26928"
     }
   },
   "schema": "psf.sdlc-lock/v1",
-  "template": "0.2.0"
+  "template": "0.2.1"
 }

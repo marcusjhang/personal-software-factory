@@ -141,7 +141,7 @@ def starter(project: str, kind: str, check: list[str], runner: str) -> str:
     commands = "\n".join(f"  - {json.dumps(c, ensure_ascii=False)}" for c in check)
     return f"""# What the shared SDLC template knows about this repo. After a change: `psf template install`.
 schema: {ADAPTER_SCHEMA}
-project: {project}
+project: {json.dumps(project)}
 kind: {kind}          # {' | '.join(KINDS)}
 channel: patch        # which template upgrades to propose: patch | minor | pin
 runner: {runner}         # local = the gate runs on your machine; actions = also on every push (uses Actions minutes)

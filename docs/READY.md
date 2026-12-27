@@ -33,7 +33,7 @@ eval · eval-suite · eval-self · improve · feedback`.
 | Change is reversible | rollback drill (E10), invariant immutability (E15) |
 | It builds itself | three self-builds via a real harness; `verify_quorum` and prompt fixes were factory-built |
 
-Test suite: **43 tests** (`PYTHONPATH=src pytest`). Eval plans and findings:
+Test suite: `PYTHONPATH=src pytest`. Eval plans and findings:
 [EVAL-PLAN](./EVAL-PLAN.md), [EVAL-PLAN-SELF-IMPROVING](./EVAL-PLAN-SELF-IMPROVING.md),
 [EVAL-FINDINGS](./EVAL-FINDINGS.md).
 

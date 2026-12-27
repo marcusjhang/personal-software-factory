@@ -192,7 +192,9 @@ def cmd_template(args) -> int:
             raise sdlc.TemplateError("--dry-run works with install, not init")
         if args.action != "doctor" and not (root / ".git").exists():
             raise sdlc.TemplateError("run this at the root of a git repository")
-        if args.action == "doctor":
+        if args.action == "doctor":         # read-only, so it may also run from a folder inside the repo
+            here = root.resolve()
+            root = next((p for p in (here, *here.parents) if (p / ".git").exists()), root)
             found = sdlc.doctor(root)
             errors = [f for f in found if f.level == "error"]
             if args.json:

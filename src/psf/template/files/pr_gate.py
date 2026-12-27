@@ -418,6 +418,13 @@ def clean_head() -> str:
     dirty = run("git", "status", "--porcelain", "--untracked-files=normal").strip()
     if dirty:
         raise GateError("commit or remove these first; a result must describe the commit:\n" + dirty[:600])
+    # `git status` stays silent about changes to, or the absence of, files marked assume-unchanged or skip-worktree.
+    hidden = [line[2:] for line in run("git", "ls-files", "-v", "-z", "--full-name", ":/").split("\0")
+              if line and (line[0].islower() or line[0] == "S")]
+    if hidden:
+        raise GateError("changes to these are hidden from git, so a result would not describe the commit; undo `git update-index "
+                        "--assume-unchanged` or `--skip-worktree`, or use a full checkout (`git sparse-checkout disable`):\n"
+                        + "\n".join(hidden)[:600])
     return head_sha()
 
 
@@ -443,7 +450,9 @@ def cmd_run_check(_args) -> int:
     (records_dir(sha) / "check.json").unlink(missing_ok=True)   # whatever happens now replaces the old result
     for command in cfg["check"]:
         print(f"$ {command}", flush=True)
-        p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Python's cache folders would make the commit look changed in a repo that does not ignore them.
+        p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         for line in p.stdout:
             log.update(line)
             sys.stdout.buffer.write(line)
@@ -630,6 +639,17 @@ def is_pr_create(command: str) -> bool:
     return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", command) is not None
 
 
+def first_cd(command: str) -> str:
+    """The folder of a `cd` that starts the command, or "" without one. Stops when only a shell could tell the folder."""
+    cd = re.match(r"""\s*cd[ \t]+(?:--[ \t]+)?("[^"]*"|'[^']*'|(?:\\.|[^\s;&|"'\\])+)([^;&|\n]*)""", command)
+    if not cd:
+        return ""
+    folder, rest = cd.groups()
+    if (folder[0] != "'" and re.search(r"[$`]", folder)) or re.search(r"[$`]", rest) or rest[:1].strip():
+        raise GateError(f"cannot tell which folder `{cd.group(0).strip()}` means; write the folder out")
+    return folder[1:-1] if folder[0] in "\"'" else os.path.expanduser(re.sub(r"\\(.)", r"\1", folder))
+
+
 def cmd_hook(_args) -> int:
     """Claude Code PreToolUse hook. Exit 2 blocks `gh pr create` and shows the reason to the agent."""
     try:
@@ -641,9 +661,7 @@ def cmd_hook(_args) -> int:
         return 0
     try:
         cwd = Path(event.get("cwd") or ".")
-        moved = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*(?:&&|;)", command)
-        if moved:
-            cwd = cwd / os.path.expanduser(moved.group(1).strip("\"'"))
+        cwd = cwd / first_cd(command)
         if not uses_gate(cwd):
             return 0
         cfg, sha = local_config(cwd), head_sha(cwd)

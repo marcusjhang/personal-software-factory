@@ -35,7 +35,7 @@ NOT_SHIPPED = ["scripts/pr-gate/**", ".github/**", ".claude/**", ".agents/**", "
                "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/bun.lock", "**/uv.lock", "**/poetry.lock",
                "**/Cargo.lock", "**/Gemfile.lock", "**/composer.lock", "**/Podfile.lock", "**/Package.resolved", "**/go.sum",
                "**/fixtures/**", "**/node_modules/**", "**/vendor/**"]
-PROSE = {".md", ".mdx", ".markdown", ".txt", ".rst"}
+PROSE = {".html", ".htm", ".md", ".mdx", ".markdown", ".txt", ".rst"}
 EXCEPTIONS = "release-ok.txt"
 LEFTOVERS = [
     ("placeholder text", re.compile(r"lorem ipsum|\bcoming soon\b|\byour (?:text|title|name|company|email|link) here\b|"
