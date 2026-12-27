@@ -148,3 +148,16 @@ bootstrap (F1), and `--resolved` honours check/pretend, needs a pending conflict
 | R-11e73382 r1 | f29818b | 4 findings, 1 verified high → DONE (all fixed) | F1 high: a live worker whose step outlived the 1 h lease was fenced, and an expired lease could be taken from a live owner (two agents in one worktree) → renew works after expiry while the epoch is unchanged; claim/audit never take a live owner's lease. F2 medium: resume rebuilt past the retry budget and restarted the time budget → BLOCKED when attempts are used up; active time carried over. F3 medium: resume looked for the worktree under the git root, run uses the cwd → shared lookup, existing branch means git mode, git errors exit 2. F4 low: writes after the classifier and commit hooks were unchecked, takeover logged before the claim, run crashed on lease loss → fixed. Fixed at 6cb1f76 |
 | r2 (same reviewer, delta) | 6cb1f76 | 3 findings, 0 verified high | R2-F1 medium: dead time before `LeaseTakenOver` counted against `max_minutes` → excluded. R2-F2 medium: a reused pid could lock an item forever → owner id carries the process start time; legacy ids recoverable after 24 h. R2-F3 low: worktree run from another subdirectory → found via `git worktree list`. Recorded here (the session closed after r1 met the stop rule) |
 
+
+### 0.3.0 shared SDLC template and PR gate (2026-12-27), independent reviewer and verifier
+
+| round | head | result | notes |
+|---|---|---|---|
+| r1 review | fc32041 | 14 findings, 3 verified high → CONTINUE (all fixed) | F1 high: `publish` re-posted an old PASS over a newer FAIL → results carry a time, an older one is never posted over a newer one. F2 high: a PR into a weak branch could set `pr-gate` green on a shared commit → rules come from the default branch, other bases get their own status. F3 high: a PR that changes the project check could never pass → judged with the new check, must declare it. F4–F11 medium: stale success after a judge error, old base rules, failed rerun not recorded, unfilled Verification, deleted test counted, same-named CI checks, scripts in `public/`, edited lock trusted. F12–F14 low |
+| r1 verify | fc32041 | PASS+NOTES | web, Mac and Python repos from the docs alone. Fixed: `size:tiny` in the command waived the flow check for any change; a refused PASS replaced a good result; text files named `.png` counted; unclear messages |
+| r2 review | b851c95 | 8 findings, 1 verified high (all fixed) | all 14 r1 fixes hold. R2-1 high: a gate started from the PR's checkout can be edited to skip the handover → the last judgement runs the default branch's copy, and the docs claim no more. R2-2 medium: an older FAIL was dropped, an undated FAIL ignored. R2-3 medium: a branch behind the default was accused of changing the check. R2-4–R2-8 low |
+| r2 verify | b851c95 | PASS+NOTES | main flow passes; 4 low notes fixed |
+| r3 review | b4557fd | 2 findings, 0 verified high (both fixed) | R3-1 medium: the hook let `cd "$DIR" && gh pr create` through → blocks when the target cannot be resolved. R3-2 low: slow heading match on long runs of spaces |
+| r3 verify | b4557fd | PASS | web, Mac, Python |
+
+From here on, later rounds are receipts on the PR (`pr-gate`).

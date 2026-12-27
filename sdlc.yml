@@ -1,0 +1,12 @@
+# What the shared SDLC template knows about this repo. After a change: `psf template install`.
+schema: psf.adapter/v1
+project: psf
+kind: python          # web | mac-app | ios-app | python | newsletter | library
+channel: patch        # which template upgrades to propose: patch | minor | pin
+runner: local         # local = the gate runs on your machine; actions = also on every push (uses Actions minutes)
+check:                # the full project check, in order
+  - "uv run -q --extra dev --with pytest-xdist pytest -q -n 6"
+  - "uv run -q psf eval"
+# ci_checks: [ci]     # require these CI checks on the head commit instead of a local `check` receipt
+# verify: {surfaces: [phone, desktop], screenshots: true}
+# paths: {tests: [], tiny: [], docs: [], protected: []}   # globs added to the defaults for this kind

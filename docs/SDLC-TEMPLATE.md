@@ -1,0 +1,68 @@
+# The shared SDLC template (`psf template`)
+
+One pull request structure and one set of checks, installed into any repo and kept in step by `psf`. It is separate from
+the `factory/` pipeline and from `psf upgrade`; a repo can use either or both.
+
+## Install
+
+```bash
+psf template init --kind python --check "pytest -q"   # new repo: writes sdlc.yml, installs
+psf template install                                  # after editing sdlc.yml, or after upgrading psf
+psf template install --dry-run                        # show the plan
+psf template doctor [--json]                          # exit 1 when an installed file drifted
+```
+
+Commit everything it writes, including `sdlc.lock.json`.
+
+## What it installs
+
+| File | Owner | Your edits |
+|---|---|---|
+| `scripts/pr-gate/pr_gate.py`, `config.json` | vendored | not allowed; `doctor` fails |
+| `.github/workflows/pr-gate.yml` (only with `runner: actions`) | vendored | not allowed |
+| `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE/tiny.md` | managed | kept; upgrades merge three ways |
+| a marked part of `AGENTS.md`, `REVIEW.md`, `docs/SDLC.md` | block | free outside the markers |
+| one hook in `.claude/settings.json` | block | everything else in the file is yours |
+
+If an install would lose local work, it writes nothing and names the file. `--keep-mine` keeps your PR template;
+`--force` takes the template's version.
+
+## What the gate requires
+
+| | Full PR | Tiny PR (copy, styling, docs) |
+|---|---|---|
+| Title | `type(scope): subject` | same |
+| Sections, in order, not empty | Why, What changed, Scope, Tradeoffs, Blast Radius, Verification | What changed, Verification |
+| Test first | a changed test and a `Tests first:` line, or `none, <reason>` | no |
+| Project check | yes | yes |
+| Real user flows with evidence | yes | yes, unless only docs changed |
+| Independent review, 0 Important | yes | yes |
+| Paths | any | no logic, no protected path |
+
+The installed `docs/SDLC.md` has the commands. `sdlc.yml` decides the surfaces: `web` needs phone and desktop
+screenshots, `mac-app` the app, `ios-app` an iPhone, `newsletter` the email. `python` and `library` need command output.
+
+## Local first, Actions optional
+
+Results are recorded per commit on your machine, posted to the PR as receipts, and judged by the same script, which sets
+the `pr-gate` commit status. No CI minutes are needed. `runner: actions` also judges on every push and edit, so an
+unfinished PR shows a red status by itself; on private repos that costs about one Actions minute each time.
+
+A receipt posted later does not start the workflow. `publish` and `gate --status` update the status instead.
+
+To require a CI check instead of a local check result, set `ci_checks: [<check name>]`.
+
+## What it does and does not prove
+
+- Receipts bind a verdict to one PR and one commit, fail closed, and stay in the PR as a record.
+- The Actions workflow, and the last step in `docs/SDLC.md`, run the gate from the tip of the default branch, so a PR
+  cannot change what judges it. A gate started from the PR's own checkout hands over to that copy too, but an edited
+  copy could skip the handover: treat its result as a preview. The first PR that installs the gate is judged by its own copy.
+- The one exception is the project check itself (`check`, `ci_checks`). A PR that changes it is judged with the new check,
+  must say so with `Check changed: <old, new and why>`, cannot be tiny, and relies on the independent review.
+- Only a PR into the default branch sets `pr-gate`. A PR into another branch sets `pr-gate/<branch>`, so it cannot turn
+  a commit green for the default branch.
+- Reviewer and builder names are stated by whoever posts the receipt. If all your agents share one GitHub account, the
+  gate cannot tell them apart. Whoever merges must read the evidence.
+- The `pr-gate` status blocks a merge only if branch protection requires it. Without branch protection, do
+  the last step in `docs/SDLC.md` before every merge.

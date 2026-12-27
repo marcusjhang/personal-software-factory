@@ -1,0 +1,48 @@
+{
+  "check": [
+    "uv run -q --extra dev --with pytest-xdist pytest -q -n 6",
+    "uv run -q psf eval"
+  ],
+  "ci_checks": [],
+  "verify": {
+    "surfaces": [
+      "run"
+    ],
+    "screenshots": false
+  },
+  "tests": [
+    "tests/**",
+    "test/**",
+    "**/tests/**",
+    "**/test_*.py",
+    "**/*_test.py"
+  ],
+  "tiny": [
+    "docs/**/*.md",
+    "*.md",
+    "**/*.svg",
+    "**/*.png",
+    "**/*.jpg",
+    "**/*.webp"
+  ],
+  "docs": [
+    "docs/**/*.md",
+    "*.md"
+  ],
+  "protected": [
+    ".github/**",
+    ".claude/**",
+    ".agents/**",
+    "scripts/**",
+    "AGENTS.md",
+    "**/AGENTS.md",
+    "CLAUDE.md",
+    "**/CLAUDE.md",
+    "REVIEW.md",
+    "docs/SDLC.md",
+    "sdlc.yml",
+    "sdlc.lock.json",
+    "psf.lock.json"
+  ],
+  "adapter_sha256": "d45ab5a5008c1c83eb1c2148b9f04c0111cc406c7aebc7881c65a38f474bed0c"
+}

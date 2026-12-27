@@ -1,0 +1,360 @@
+"""The shared SDLC template: render it for a repo, install or upgrade it, and check it for drift.
+
+Every installed file has an owner, recorded in `sdlc.lock.json`:
+
+- vendored: the template's bytes. A local edit is drift, and `doctor` fails on it.
+- managed:  the template's text plus the repo's own edits. An upgrade merges three ways.
+- block:    one marked part of a file (or one hook entry in a JSON file). The rest belongs to the repo.
+
+Everything not in the lock belongs to the repo. `install` plans everything first and writes nothing if any file
+would lose local work. This is separate from `psf.lock.json`, which tracks the optional `factory/` pipeline.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from .adapter import ADAPTER_REL, Adapter, load_adapter
+from .upgrade import _merge
+
+LOCK_REL = "sdlc.lock.json"
+LOCK_SCHEMA = "psf.sdlc-lock/v1"
+TEMPLATE = Path(__file__).parent / "template"
+VENDORED, MANAGED, BLOCK = "vendored", "managed", "block"
+SETTINGS_REL = ".claude/settings.json"
+HOOK_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR"/scripts/pr-gate/pr_gate.py hook'
+BEGIN, END = "<!-- psf:begin sdlc -->", "<!-- psf:end sdlc -->"
+
+
+class TemplateError(Exception):
+    pass
+
+
+@dataclass
+class Item:
+    path: str
+    owner: str
+    text: str            # whole file, or only the block
+    heading: str = ""    # first line of a block's file when it does not exist yet
+
+
+@dataclass
+class Plan:
+    writes: dict[str, str] = field(default_factory=dict)
+    deletes: list[str] = field(default_factory=list)
+    actions: list[tuple[str, str]] = field(default_factory=list)   # (action, path)
+    problems: list[str] = field(default_factory=list)
+    lock: dict = field(default_factory=dict)
+
+
+def template_version() -> str:
+    return (TEMPLATE / "VERSION").read_text().strip()
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _template(name: str) -> str:
+    return (TEMPLATE / "files" / name).read_text(encoding="utf-8")
+
+
+def render(a: Adapter) -> list[Item]:
+    """Every file the template puts in this repo, with its owner."""
+    sdlc = _template("sdlc-block.md")
+    checks = [f"`{c}`" for c in a.check] or [f"CI check `{c}` on the head commit" for c in a.ci_checks]
+    for key, value in {
+        "@@KIND@@": a.kind,
+        "@@CHECK@@": ", then ".join(checks),
+        "@@SURFACES@@": ", ".join(a.surfaces),
+        "@@SCREENSHOTS@@": (f"Each needs a screenshot named `<surface>-<flow>.png`, for example `{a.surfaces[0]}-home.png`."
+                            if a.screenshots else "Keep the commands and their output as evidence."),
+        "@@SURFACE_FLAGS@@": " ".join(f"--surface {s}" for s in a.surfaces),
+    }.items():
+        sdlc = sdlc.replace(key, value)
+    items = [
+        Item("scripts/pr-gate/pr_gate.py", VENDORED, _template("pr_gate.py")),
+        Item("scripts/pr-gate/config.json", VENDORED, json.dumps(a.gate_config(), indent=2) + "\n"),
+        Item(".github/PULL_REQUEST_TEMPLATE.md", MANAGED, _template("PULL_REQUEST_TEMPLATE.md")),
+        Item(".github/PULL_REQUEST_TEMPLATE/tiny.md", MANAGED, _template("tiny.md")),
+        Item("AGENTS.md", BLOCK, _template("agents-block.md"), "# AGENTS.md"),
+        Item("REVIEW.md", BLOCK, _template("review-block.md"), "# Code review rules"),
+        Item("docs/SDLC.md", BLOCK, sdlc, "# How changes get made"),
+        Item(SETTINGS_REL, BLOCK, HOOK_COMMAND),
+    ]
+    if a.runner == "actions":
+        items.append(Item(".github/workflows/pr-gate.yml", VENDORED, _template("pr-gate.yml")))
+    return items
+
+
+# --- blocks -------------------------------------------------------------------------------------------------------
+
+def find_block(text: str) -> tuple[int, int] | None:
+    """Offsets of the block's content. None when there is no block; an error when the markers are damaged."""
+    begins, ends = text.count(BEGIN), text.count(END)
+    if begins == 0 and ends == 0:
+        return None
+    start, stop = text.find(BEGIN) + len(BEGIN), text.find(END)
+    if begins != 1 or ends != 1 or stop < start:
+        raise TemplateError("damaged psf:begin/psf:end markers")
+    return start, stop
+
+
+def set_block(text: str | None, item: Item) -> str:
+    content = f"\n{item.text.strip()}\n"
+    if text is None:
+        return f"{item.heading}\n\n{BEGIN}{content}{END}\n"
+    at = find_block(text)
+    if at:
+        return text[:at[0]] + content + text[at[1]:]
+    return text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"{BEGIN}{content}{END}\n"
+
+
+def _settings(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise TemplateError("not valid JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict) \
+            or not isinstance(data.get("hooks", {}).get("PreToolUse", []), list):
+        raise TemplateError("unexpected `hooks` shape")
+    return data
+
+
+def has_hook(text: str) -> bool:
+    """The gate hook is present under a matcher that covers Bash."""
+    for entry in _settings(text).get("hooks", {}).get("PreToolUse", []):
+        if isinstance(entry, dict) and entry.get("matcher") in ("Bash", "*", "", None):
+            hooks = entry.get("hooks")
+            if isinstance(hooks, list) and any(
+                    isinstance(h, dict) and h.get("command") == HOOK_COMMAND and h.get("type") == "command" for h in hooks):
+                return True
+    return False
+
+
+def add_hook(text: str | None) -> str:
+    if text is not None and has_hook(text):
+        return text
+    data = _settings(text) if text is not None else {}
+    data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": HOOK_COMMAND}]})
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+# --- lock ---------------------------------------------------------------------------------------------------------
+
+def read_lock(root: Path) -> dict | None:
+    path = root / LOCK_REL
+    if not path.is_file():
+        return None
+    try:
+        lock = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise TemplateError(f"{LOCK_REL} is not valid JSON") from None
+    files = lock.get("files") if isinstance(lock, dict) else None
+    if not isinstance(files, dict) or lock.get("schema") != LOCK_SCHEMA:
+        raise TemplateError(f"{LOCK_REL} is not a {LOCK_SCHEMA} lock; was it written by a newer psf?")
+    for rel, entry in files.items():
+        parts = PurePosixPath(rel)
+        if parts.is_absolute() or ".." in parts.parts or "\\" in rel:
+            raise TemplateError(f"{LOCK_REL} names a path outside the repo: {rel}")
+        if not isinstance(entry, dict) or entry.get("owner") not in (VENDORED, MANAGED, BLOCK) \
+                or not isinstance(entry.get("sha256"), str) \
+                or (entry["owner"] == MANAGED and not isinstance(entry.get("base"), str)):
+            raise TemplateError(f"{LOCK_REL} has a malformed entry for {rel}")
+    return lock
+
+
+def _read(root: Path, rel: str) -> str | None:
+    path = root / rel
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise TemplateError("is a link that leaves the repo")
+    if path.is_dir():
+        raise TemplateError("is a folder")
+    try:
+        return path.read_bytes().decode("utf-8") if path.exists() else None
+    except UnicodeDecodeError:
+        raise TemplateError("is not UTF-8 text") from None
+
+
+# --- install ------------------------------------------------------------------------------------------------------
+
+def _plan_item(item: Item, mine: str | None, old: dict | None, force: bool, keep_mine: bool) -> tuple[str, str | None]:
+    """(action, new file text or None for no write). Raises when the repo's own work would be lost."""
+    if item.path == SETTINGS_REL:
+        new = add_hook(mine)
+    elif item.owner == BLOCK:
+        at = find_block(mine) if mine is not None else None
+        if at and not force:
+            inside = mine[at[0]:at[1]].strip()
+            if inside != item.text.strip() and (old is None or sha(inside) != old["sha256"]):
+                raise TemplateError("was edited inside the psf block; move the edit outside it, or use --force")
+        new = set_block(mine, item)
+    elif mine is None or mine == item.text:
+        new = item.text
+    elif force:
+        new = item.text
+    elif item.owner == VENDORED:
+        if old is None:
+            raise TemplateError("already exists and is not from the template; move it, or use --force to replace it")
+        if sha(mine) != old["sha256"]:
+            raise TemplateError("was edited locally, but the template owns it; undo the edit, or use --force")
+        new = item.text
+    else:
+        if old is None or old["owner"] != MANAGED:
+            new, conflict = mine, True
+        else:
+            new, conflict = _merge(mine, old["base"], item.text, item.path)
+        if conflict and not keep_mine:
+            raise TemplateError("clashes with the template; use --keep-mine to keep yours, or --force to replace it")
+        if conflict:
+            new = mine
+    if new == mine:
+        return "unchanged", None
+    return ("added" if mine is None else "updated"), new
+
+
+def plan_install(root: Path, *, force: bool = False, keep_mine: bool = False) -> Plan:
+    root = Path(root)
+    adapter, lock, plan = load_adapter(root), read_lock(root), Plan()
+    before = lock["files"] if lock else {}
+    items = render(adapter)
+    files = {}
+    for item in items:
+        try:
+            action, text = _plan_item(item, _read(root, item.path), before.get(item.path), force, keep_mine)
+        except TemplateError as e:
+            plan.problems.append(f"{item.path} {e}")
+            continue
+        plan.actions.append((action, item.path))
+        if text is not None:
+            plan.writes[item.path] = text
+        files[item.path] = {"owner": item.owner,
+                            "sha256": _item_sha(item)}
+        if item.owner == MANAGED:
+            files[item.path]["base"] = item.text
+    for rel in sorted(set(before) - {i.path for i in items}):     # the template no longer has this file
+        try:
+            mine = _read(root, rel)
+        except TemplateError as e:
+            plan.problems.append(f"{rel} {e}")
+            continue
+        if mine is not None and before[rel]["owner"] != BLOCK and sha(mine) == before[rel]["sha256"]:
+            plan.deletes.append(rel)
+            plan.actions.append(("removed", rel))
+        else:
+            plan.actions.append(("released", rel))                # edited or shared: it is the repo's file now
+    plan.lock = {"schema": LOCK_SCHEMA, "template": template_version(), "adapter_sha256": _adapter_sha(root),
+                 "files": files}
+    return plan
+
+
+def _adapter_sha(root: Path) -> str:
+    return hashlib.sha256((root / ADAPTER_REL).read_bytes()).hexdigest()
+
+
+def install(root: Path, *, force: bool = False, keep_mine: bool = False) -> Plan:
+    """Apply a plan completely or not at all."""
+    root = Path(root)
+    plan = plan_install(root, force=force, keep_mine=keep_mine)
+    if plan.problems:
+        return plan
+    writes = {**plan.writes, LOCK_REL: json.dumps(plan.lock, indent=2, sort_keys=True) + "\n"}
+    touched = [*writes, *plan.deletes]
+    backup = {rel: (root / rel).read_bytes() if (root / rel).exists() else None for rel in touched}
+    try:
+        for rel, text in writes.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode("utf-8"))
+        for rel in plan.deletes:
+            (root / rel).unlink()
+    except OSError as e:
+        for rel, data in backup.items():
+            if data is not None:
+                (root / rel).write_bytes(data)
+            elif (root / rel).exists():
+                (root / rel).unlink()
+        raise TemplateError(f"nothing was changed: {e}") from e
+    return plan
+
+
+# --- doctor -------------------------------------------------------------------------------------------------------
+
+@dataclass
+class Finding:
+    level: str      # error | info
+    path: str
+    message: str
+
+
+def doctor(root: Path) -> list[Finding]:
+    """Read-only. Any error means the installed template is not what the lock says."""
+    root = Path(root)
+    try:
+        lock = read_lock(root)
+    except TemplateError as e:
+        return [Finding("error", LOCK_REL, str(e))]
+    if lock is None:
+        return [Finding("error", LOCK_REL, "the SDLC template is not installed; run `psf template init`")]
+    out, adapter = [], None
+    try:
+        adapter = load_adapter(root)
+        if _adapter_sha(root) != lock.get("adapter_sha256"):
+            out.append(Finding("error", ADAPTER_REL, "changed since the last install; run `psf template install`"))
+            adapter = None
+    except (ValueError, OSError) as e:
+        out.append(Finding("error", ADAPTER_REL, str(e)))
+    for rel, entry in sorted(lock["files"].items()):
+        try:
+            message = _drift(rel, entry, _read(root, rel))
+        except TemplateError as e:
+            message = str(e)
+        if message:
+            out.append(Finding("error", rel, message))
+        elif entry["owner"] == MANAGED and _read(root, rel) != entry["base"]:
+            out.append(Finding("info", rel, "has local edits (kept on upgrade)"))
+        if entry["owner"] == MANAGED:
+            lost = _lost_headings(entry["base"], _read(root, rel) or "")
+            if lost:
+                out.append(Finding("info", rel, f"lacks headings the pr-gate requires: {', '.join(lost)}"))
+    if adapter and lock.get("template") == template_version():
+        # The lock itself can be edited. With the same template at hand, compare it with what it should say.
+        want = {i.path: (i.owner, _item_sha(i)) for i in render(adapter)}
+        have = {rel: (e["owner"], e["sha256"]) for rel, e in lock["files"].items()}
+        for rel in sorted(set(want) | set(have)):
+            if want.get(rel) != have.get(rel):
+                out.append(Finding("error", LOCK_REL, f"is wrong about {rel}; run `psf template install --force`"))
+    if lock.get("template") != template_version():
+        out.append(Finding("info", LOCK_REL, f"template {lock.get('template')} is installed and this psf has {template_version()}, "
+                                             "so the lock itself was not checked; run `psf template install` to upgrade"))
+    return out
+
+
+def _item_sha(item: Item) -> str:
+    return sha(item.text.strip() if item.owner == BLOCK else item.text)
+
+
+def _lost_headings(base: str, mine: str) -> list[str]:
+    headings = [line[3:].strip() for line in base.splitlines() if line.startswith("## ")]
+    return [h for h in headings if f"## {h}".lower() not in (line.strip().lower() for line in mine.splitlines())]
+
+
+def _drift(rel: str, entry: dict, mine: str | None) -> str | None:
+    if mine is None:
+        return "is missing; run `psf template install`"
+    if rel == SETTINGS_REL:
+        return None if has_hook(mine) else "the pr-gate hook is missing"
+    if entry["owner"] == VENDORED:
+        return None if sha(mine) == entry["sha256"] else "was edited, but the template owns it; undo it, or run `psf template install --force`"
+    if entry["owner"] == BLOCK:
+        at = find_block(mine)
+        if at is None:
+            return "the psf block is missing"
+        return None if sha(mine[at[0]:at[1]].strip()) == entry["sha256"] else \
+            "was edited inside the psf block; undo it, or run `psf template install --force`"
+    marks = ("<<<<<<< ", ">>>>>>> ")
+    return "has unresolved conflict markers" if any(l.startswith(marks) for l in mine.splitlines()) else None

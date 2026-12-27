@@ -21,7 +21,7 @@ you own the model.
 - [PLAN.md](./PLAN.md) — the finalised product plan
 - [docs/TECH-SPEC.md](./docs/TECH-SPEC.md) — the full technical specification
 
-> Status: **working implementation, ready to use.** 162 tests, `psf audit` green,
+> Status: **working implementation, ready to use.** 275 tests, `psf audit` green,
 > `psf eval-self` 27/27, `psf eval-gov` 8/8, `psf eval-supervisor` 16/16, multi-repo eval 20/20,
 > real OSS repos **4/4** (cal.com / django / flask), Jev (TypeSafe) advisory layer. See [docs/READY.md](./docs/READY.md) for the
 > honest "what's proven / what's not" page, [LOGBOOK.md](./LOGBOOK.md) and
@@ -145,6 +145,21 @@ psf run --git --runner subprocess --command "psf-agent-opencode --model deepseek
 Both adapters share one implementation (`psf.adapters.common`) and use your
 `factory/agents/*.md` prompts (passed per role), so editing those changes how the
 agents behave. Pin a harness per repo via `factory.yml` `runnerOptions.command`.
+
+## The same PR structure and QA in every repo
+
+`psf template` installs a pull request gate. It works without the `factory/` pipeline, in web, Mac, iOS, Python,
+newsletter and library repos.
+
+```bash
+psf template init --kind web --check "pnpm check"   # writes sdlc.yml and installs
+psf template doctor                                 # finds drift (exit 1)
+```
+
+A PR passes only when it has every template section, a test written first (or a reason why not), and three results for
+its **exact head commit**: the project check, a real user-flow check with evidence, and an independent code review with
+no Important finding. It all runs on your machine; GitHub Actions is optional. See
+[docs/SDLC-TEMPLATE.md](./docs/SDLC-TEMPLATE.md).
 
 ## Handoff and continuity
 

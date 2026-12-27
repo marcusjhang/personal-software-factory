@@ -2,6 +2,24 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.3.0 — 2026-12-27
+
+Verified and merged by sidework.software-builder. First part of the shared SDLC template (T1 and the PR gate). Evidence is
+in the PR.
+
+### Added
+- **`psf template init | install | doctor`**: one PR structure and one set of checks for every repo. `sdlc.yml` describes
+  the repo (web, mac-app, ios-app, python, newsletter, library) and `sdlc.lock.json` records who owns each installed file
+  (vendored, managed, block). An install changes everything or nothing, and never overwrites local work without a flag.
+- **`scripts/pr-gate/pr_gate.py`**, installed by the template: fails a PR with a missing or empty section, no test-first
+  line, or no passing check, user-flow and independent review result for the exact head commit. The rules come from the
+  base branch. It runs locally and sets a `pr-gate` commit status; an Actions workflow is optional.
+- psf uses the template itself.
+
+### Fixed
+- `psf init` adds `.psf/` to `.gitignore`. Why: consumer feedback (ops home app).
+- `psf run --help` explains `PSF_TIMEOUT`. Why: consumer feedback (ops home app).
+
 ## 0.2.4 — 2026-12-05
 
 Verified and merged by sidework.software-builder (autonomy v2). Milestone M1b of the psf improvement plan. Evidence is
