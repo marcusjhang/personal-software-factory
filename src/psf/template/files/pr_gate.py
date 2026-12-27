@@ -418,13 +418,13 @@ def clean_head() -> str:
     dirty = run("git", "status", "--porcelain", "--untracked-files=normal").strip()
     if dirty:
         raise GateError("commit or remove these first; a result must describe the commit:\n" + dirty[:600])
-    # `git status` stays silent about files marked assume-unchanged or skip-worktree. A sparse checkout's are simply absent.
-    marked = [line[2:] for line in run("git", "ls-files", "-v", "-z", "--full-name", ":/").split("\0")
+    # `git status` stays silent about changes to, or the absence of, files marked assume-unchanged or skip-worktree.
+    hidden = [line[2:] for line in run("git", "ls-files", "-v", "-z", "--full-name", ":/").split("\0")
               if line and (line[0].islower() or line[0] == "S")]
-    hidden = [name for name in marked if (top() / name).exists()]
     if hidden:
-        raise GateError("edits to these would be hidden from git; undo `git update-index --assume-unchanged` or "
-                        "`--skip-worktree` first:\n" + "\n".join(hidden)[:600])
+        raise GateError("changes to these are hidden from git, so a result would not describe the commit; undo `git update-index "
+                        "--assume-unchanged` or `--skip-worktree`, or use a full checkout (`git sparse-checkout disable`):\n"
+                        + "\n".join(hidden)[:600])
     return head_sha()
 
 
@@ -650,12 +650,12 @@ def cmd_hook(_args) -> int:
         return 0
     try:
         cwd = Path(event.get("cwd") or ".")
+        unknown = re.match(r"\s*cd\s+[^;&]*[$`]", re.sub(r"'[^']*'", "", command))     # plain letters in single quotes
+        if unknown:
+            raise GateError(f"cannot tell which folder `{unknown.group(0).strip()}...` means; write the folder out")
         moved = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*(?:&&|;)", command)
         if moved:
-            target = moved.group(1)
-            if "$" in target or "`" in target:
-                raise GateError(f"cannot tell which folder `cd {target}` means; write the folder out")
-            cwd = cwd / os.path.expanduser(target.strip("\"'"))
+            cwd = cwd / os.path.expanduser(moved.group(1).strip("\"'"))
         if not uses_gate(cwd):
             return 0
         cfg, sha = local_config(cwd), head_sha(cwd)

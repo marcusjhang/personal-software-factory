@@ -379,3 +379,16 @@ def test_install_and_remove_keep_the_layout_of_the_settings(root, own):
     ok(root)
     sdlc.remove(root)
     assert path.read_text() == own.replace(',\n    "hooks": {}', "")
+
+
+def test_files_that_all_import_each_other_are_read_once(root, monkeypatch):
+    ok(root)
+    names = [f"n{i}.md" for i in range(40)]
+    for name in ["CLAUDE.md", *names]:
+        (root / name).write_text("".join(f"@{n}\n" for n in names) + "@loop\n")
+    (root / "loop").symlink_to("pool")
+    (root / "pool").symlink_to("loop")
+    reads, real = [], type(root).read_text
+    monkeypatch.setattr(type(root), "read_text", lambda self, *a, **k: reads.append(self.name) or real(self, *a, **k))
+    assert sdlc._imports(root / "CLAUDE.md", root / "AGENTS.md") is False
+    assert len(reads) <= 42

@@ -397,18 +397,30 @@ class Finding:
     message: str
 
 
-def _imports(path: Path, target: Path, hops: int = 4) -> bool:
+def _imports(path: Path, target: Path) -> bool:
     """Does this file import the target, itself or through others? Claude Code follows four hops.
 
     Imports resolve from the file's own folder and do not count inside code.
     """
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:                        # a dead link, a folder or an unreadable file imports nothing
-        return False
-    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", text)
-    found = {(path.parent / ref.rstrip(".,;:)")).resolve() for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text)}
-    return target.resolve() in found or hops > 1 and any(_imports(p, target, hops - 1) for p in found)
+    target, now, seen = target.resolve(), {path}, set()
+    for _hop in range(4):
+        found = set()
+        for file in now:
+            try:
+                text = file.read_text(encoding="utf-8", errors="replace")
+            except OSError:                    # a dead link, a folder or an unreadable file imports nothing
+                continue
+            text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", text)
+            for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text):
+                try:
+                    found.add((file.parent / ref.rstrip(".,;:)")).resolve())
+                except (OSError, RuntimeError, ValueError):     # a link that points to itself, or no path at all
+                    continue
+        if target in found:
+            return True
+        seen |= now
+        now = found - seen
+    return False
 
 
 def unread_rules(root: Path) -> str | None:

@@ -13,8 +13,10 @@ Small fixes found while the factory was tested (template 0.2.1). Evidence is in 
 - Installing and removing the hook keeps the indent and final line break of `.claude/settings.json`.
 - `run-check` no longer leaves Python cache folders that make the commit look changed.
 - The release check finds a visible TODO, TBD or FIXME in HTML pages.
-- A result is refused while files are marked `assume-unchanged` or `skip-worktree`, which hides edits from git.
-- The PR hook says what to do when `cd "$VAR"` hides which folder is meant.
+- A result is refused while files are marked `assume-unchanged` or `skip-worktree`, which hides changes from git. A sparse
+  checkout is refused for the same reason: its result would not describe the whole commit.
+- The PR hook says what to do when `cd "$VAR"` hides which folder is meant, and no longer judges the wrong folder after
+  `cd $(...)`.
 
 ## 0.4.0 — 2026-12-27
 
