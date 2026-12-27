@@ -1,6 +1,7 @@
 """Installing the shared SDLC template, and finding drift afterwards."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -342,3 +343,39 @@ def test_imports_resolve_from_their_own_file(root, rel, text, hidden):
     if hidden:      # following the advice must fix it
         (root / rel).write_text(text + "\n" + message.split("`")[1] + "\n")
         assert sdlc.unread_rules(root) is None
+
+
+def test_imports_are_followed_through_other_files(root):
+    ok(root)
+    (root / "CLAUDE.md").write_text("@notes/a.md\n")
+    (root / "notes").mkdir()
+    (root / "notes/a.md").write_text("@b.md\n@a.md\n@missing.md\n@/\n")      # a loop and dead links are harmless
+    (root / "notes/b.md").write_text("nothing\n")
+    assert sdlc.unread_rules(root)
+    (root / "notes/b.md").write_text("@../AGENTS.md\n")
+    assert sdlc.unread_rules(root) is None
+
+
+@pytest.mark.parametrize("name", ["123", "yes", "null", "1e5", "2026-12-28"])
+def test_a_project_name_that_looks_like_other_yaml_stays_text(name):
+    assert parse_adapter(starter(name, "web", ["true"], "local")).project == name
+
+
+def test_doctor_works_from_a_subfolder(tmp_path, monkeypatch, capsys):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    (tmp_path / "sdlc.yml").write_text(starter("demo", "web", ["true"], "local"))
+    ok(tmp_path)
+    (tmp_path / "src").mkdir()
+    monkeypatch.chdir(tmp_path / "src")
+    assert main(["template", "doctor"]) == 0 and "healthy" in capsys.readouterr().out
+    assert main(["template", "install"]) == 2
+
+
+@pytest.mark.parametrize("own", ['{\n    "model": "x",\n    "hooks": {}\n}', '{\n\t"model": "x"\n}\n', '{"model": "x"}\n'])
+def test_install_and_remove_keep_the_layout_of_the_settings(root, own):
+    (root / ".claude").mkdir()
+    path = root / ".claude/settings.json"
+    path.write_text(own)
+    ok(root)
+    sdlc.remove(root)
+    assert path.read_text() == own.replace(',\n    "hooks": {}', "")

@@ -443,7 +443,9 @@ def cmd_run_check(_args) -> int:
     (records_dir(sha) / "check.json").unlink(missing_ok=True)   # whatever happens now replaces the old result
     for command in cfg["check"]:
         print(f"$ {command}", flush=True)
-        p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Python's cache folders would make the commit look changed in a repo that does not ignore them.
+        p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         for line in p.stdout:
             log.update(line)
             sys.stdout.buffer.write(line)
@@ -643,7 +645,10 @@ def cmd_hook(_args) -> int:
         cwd = Path(event.get("cwd") or ".")
         moved = re.match(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*(?:&&|;)", command)
         if moved:
-            cwd = cwd / os.path.expanduser(moved.group(1).strip("\"'"))
+            target = moved.group(1)
+            if "$" in target or "`" in target:
+                raise GateError(f"cannot tell which folder `cd {target}` means; write the folder out")
+            cwd = cwd / os.path.expanduser(target.strip("\"'"))
         if not uses_gate(cwd):
             return 0
         cfg, sha = local_config(cwd), head_sha(cwd)

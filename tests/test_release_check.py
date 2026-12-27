@@ -158,3 +158,16 @@ def test_an_exception_covers_only_its_own_text(run):
     run.commit(en__json='{"hint":"name@example.com","home":"Coming soon"}\n')
     code, out = run("scan")
     assert code == 1 and "Coming soon" in out and "example.com" not in out
+
+
+def test_visible_todo_in_a_page_is_a_leftover(run):
+    run.commit(index__html="<p>TODO write this</p>\n<p>Your todo list</p>\n")
+    code, out = run("scan")
+    assert code == 1 and "index.html:1" in out and "index.html:2" not in out
+
+
+def test_the_project_check_leaves_no_python_cache_behind(run):
+    run.commit(sdlc__yml=starter("demo", "python", ["python3 -c 'import app'"], "local"))
+    assert not sdlc.install(run.repo).problems
+    run.commit()
+    assert run("run-check", script="pr_gate.py")[0] == 0, "a cache folder must not make the commit look changed"

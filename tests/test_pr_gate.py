@@ -548,3 +548,8 @@ def test_the_hook_leaves_other_repos_alone(repo):
         assert repo.hook(f"cd {target} && gh pr create --fill").returncode == 2, target
     repo.sh("git", "rm", "-q", "scripts/pr-gate/config.json")
     assert repo.hook("gh pr create").returncode == 2                      # removing the config here is no way out
+
+
+def test_the_hook_says_what_to_do_about_a_folder_it_cannot_read(repo):
+    p = repo.hook('cd "$WT" && gh pr create')
+    assert p.returncode == 2 and "write the folder out" in p.stderr
