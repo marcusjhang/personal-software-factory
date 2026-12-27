@@ -389,16 +389,22 @@ class Finding:
     message: str
 
 
+def _imports(path: Path, target: Path) -> bool:
+    """Does this file import the target? Imports resolve from the file's own folder and do not count inside code."""
+    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|`[^`\n]*`", "", path.read_text(encoding="utf-8", errors="replace"))
+    return any((path.parent / ref.rstrip(".,;:)")).resolve() == target.resolve() for ref in re.findall(r"(?:^|(?<=\s))@(\S+)", text))
+
+
 def unread_rules(root: Path) -> str | None:
-    """Claude Code reads AGENTS.md by itself only when the repo has no CLAUDE.md."""
+    """Claude Code reads AGENTS.md by itself only when the repo has no CLAUDE.md. A personal CLAUDE.local.md is not judged."""
     root = Path(root)
-    files = [p for p in (root / "CLAUDE.md", root / ".claude/CLAUDE.md", root / "CLAUDE.local.md") if p.is_file()]
-    for path in files:
-        if (root / "AGENTS.md").exists() and path.samefile(root / "AGENTS.md"):
-            return None
-        if re.search(r"(?m)(?:^|\s)@(?:\.{1,2}/)?AGENTS\.md\b", path.read_text(encoding="utf-8", errors="replace")):
-            return None
-    return f"{files[0].relative_to(root)} hides AGENTS.md from Claude Code; add the line `@AGENTS.md` to it" if files else None
+    rules = root / "AGENTS.md"
+    files = {rel: root / rel for rel in ("CLAUDE.md", ".claude/CLAUDE.md") if (root / rel).is_file()}
+    if not files or any(p.resolve() == rules.resolve() or _imports(p, rules) for p in files.values()):
+        return None
+    rel = next(iter(files))
+    line = "@AGENTS.md" if rel == "CLAUDE.md" else "@../AGENTS.md"
+    return f"{rel} hides AGENTS.md from Claude Code; add the line `{line}` to it"
 
 
 def doctor(root: Path) -> list[Finding]:

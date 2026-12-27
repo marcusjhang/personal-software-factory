@@ -151,3 +151,10 @@ def test_a_check_that_runs_in_ci_must_have_passed(run, tmp_path, monkeypatch, st
     code, out = run("check", "--repo", "o/r")
     assert code == want, out
     assert want == 0 or "CI check `ci`" in out
+
+
+def test_an_exception_covers_only_its_own_text(run):
+    (run.repo / "release-ok.txt").write_text("en.json | name@example.com | a format hint\n")
+    run.commit(en__json='{"hint":"name@example.com","home":"Coming soon"}\n')
+    code, out = run("scan")
+    assert code == 1 and "Coming soon" in out and "example.com" not in out

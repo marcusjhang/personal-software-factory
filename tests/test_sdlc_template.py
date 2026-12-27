@@ -325,3 +325,20 @@ def test_the_tiny_path_in_the_skill_still_runs_the_checks(root):
     ok(root)
     text = (root / ".claude/skills/ship-change/SKILL.md").read_text()
     assert "then do step 4" in text and "--label size:tiny" in text
+
+
+@pytest.mark.parametrize("rel,text,hidden", [
+    (".claude/CLAUDE.md", "@AGENTS.md\n", True), (".claude/CLAUDE.md", "@../AGENTS.md\n", False),
+    ("CLAUDE.md", "@../AGENTS.md\n", True), ("CLAUDE.md", "See @./AGENTS.md.\n", False),
+    ("CLAUDE.md", "```\n@AGENTS.md\n```\n", True), ("CLAUDE.md", "use `@AGENTS.md`\n", True),
+])
+def test_imports_resolve_from_their_own_file(root, rel, text, hidden):
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / rel).write_text(text)
+    (root / "CLAUDE.local.md").write_text("@AGENTS.md\n")
+    ok(root)
+    message = sdlc.unread_rules(root)
+    assert bool(message) is hidden
+    if hidden:      # following the advice must fix it
+        (root / rel).write_text(text + "\n" + message.split("`")[1] + "\n")
+        assert sdlc.unread_rules(root) is None

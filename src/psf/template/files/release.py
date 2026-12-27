@@ -8,7 +8,7 @@ Installed by `psf template install`. Do not edit it here. Run it on the commit y
   release.py check               judge HEAD: scan, project check and record must all pass
 
 A line that looks like a leftover but is meant to be there ends with `release-ok: <reason>`. Where a file cannot hold such a
-note (JSON, for example), add a line to `release-ok.txt` in the root instead: `<path> | <text on that line> | <reason>`.
+note (JSON, for example), add a line to `release-ok.txt` in the root instead: `<path> | <the exact text> | <reason>`.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def exceptions(root: Path) -> "list[tuple[str, str]]":
         if line.strip() and not line.startswith("#"):
             parts = [part.strip() for part in line.split(" | ")]
             if len(parts) != 3 or not all(parts):
-                raise g.GateError(f"{EXCEPTIONS}:{number}: write `<path> | <text on that line> | <reason>`")
+                raise g.GateError(f"{EXCEPTIONS}:{number}: write `<path> | <the exact text> | <reason>`")
             out.append((parts[0], parts[1]))
     return out
 
@@ -72,8 +72,11 @@ def scan(root: Path, cfg: dict) -> "list[str]":
             continue
         patterns = [*LEFTOVERS, UNFINISHED_PROSE] if path.suffix.lower() in PROSE else LEFTOVERS
         for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-            if ALLOWED.search(line) or any(rel == p and text in line for p, text in allowed):
+            if ALLOWED.search(line):
                 continue
+            for p, text in allowed:                       # an exception covers its own text, not the rest of the line
+                if rel == p:
+                    line = line.replace(text, "\0" * len(text))
             for what, pattern in patterns:
                 hit = pattern.search(line)
                 if hit:

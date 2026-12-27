@@ -27,7 +27,7 @@ Commit everything it writes, including `sdlc.lock.json`.
 | a marked part of `AGENTS.md`, `REVIEW.md`, `docs/SDLC.md` | block | free outside the markers |
 | one hook in `.claude/settings.json` | block | everything else in the file is yours |
 
-If the repo has a `CLAUDE.md`, it must contain the line `@AGENTS.md`; without it Claude Code never reads the rules, and
+If the repo has a `CLAUDE.md`, it must contain the line `@AGENTS.md` (`@../AGENTS.md` in `.claude/CLAUDE.md`); without it Claude Code never reads the rules, and
 `doctor` fails. After changing the surfaces in `sdlc.yml`, update your verify skill by hand: it is yours.
 
 If an install would lose local work, it writes nothing and names the file. `--keep-mine` keeps your PR template;
