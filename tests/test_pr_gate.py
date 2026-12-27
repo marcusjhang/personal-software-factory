@@ -553,3 +553,13 @@ def test_the_hook_leaves_other_repos_alone(repo):
 def test_the_hook_says_what_to_do_about_a_folder_it_cannot_read(repo):
     p = repo.hook('cd "$WT" && gh pr create')
     assert p.returncode == 2 and "write the folder out" in p.stderr
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_edits_hidden_from_git_stop_a_result(repo, flag):
+    name = repo.sh("git", "ls-files").splitlines()[0]
+    repo.sh("git", "update-index", flag, name)
+    p = repo.gate("run-check")
+    assert p.returncode != 0 and name in p.stderr and "hidden" in p.stderr
+    repo.sh("git", "update-index", flag.replace("--", "--no-"), name)
+    assert repo.gate("run-check").returncode == 0

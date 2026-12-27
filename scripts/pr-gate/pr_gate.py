@@ -418,6 +418,13 @@ def clean_head() -> str:
     dirty = run("git", "status", "--porcelain", "--untracked-files=normal").strip()
     if dirty:
         raise GateError("commit or remove these first; a result must describe the commit:\n" + dirty[:600])
+    # `git status` stays silent about files marked assume-unchanged or skip-worktree. A sparse checkout's are simply absent.
+    marked = [line[2:] for line in run("git", "ls-files", "-v", "-z", "--full-name", ":/").split("\0")
+              if line and (line[0].islower() or line[0] == "S")]
+    hidden = [name for name in marked if (top() / name).exists()]
+    if hidden:
+        raise GateError("edits to these would be hidden from git; undo `git update-index --assume-unchanged` or "
+                        "`--skip-worktree` first:\n" + "\n".join(hidden)[:600])
     return head_sha()
 
 

@@ -2,7 +2,9 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
-## Unreleased
+## 0.4.1 — 2026-12-28
+
+Small fixes found while the factory was tested (template 0.2.1). Evidence is in the PR.
 
 ### Fixed
 - `psf template doctor` works from a folder inside the repo.
@@ -11,6 +13,7 @@ What changed in psf and why. Newest first. Consumer projects get template change
 - Installing and removing the hook keeps the indent and final line break of `.claude/settings.json`.
 - `run-check` no longer leaves Python cache folders that make the commit look changed.
 - The release check finds a visible TODO, TBD or FIXME in HTML pages.
+- A result is refused while files are marked `assume-unchanged` or `skip-worktree`, which hides edits from git.
 - The PR hook says what to do when `cd "$VAR"` hides which folder is meant.
 
 ## 0.4.0 — 2026-12-27
