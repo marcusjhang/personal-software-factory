@@ -1,0 +1,243 @@
+"""Installing the shared SDLC template, and finding drift afterwards."""
+
+import json
+
+import pytest
+
+from psf import sdlc
+from psf.adapter import AdapterError, parse_adapter, starter
+from psf.cli import main
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "sdlc.yml").write_text(starter("demo", "web", ["pnpm check"], "local"))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def errors(root):
+    return [f"{f.path} {f.message}" for f in sdlc.doctor(root) if f.level == "error"]
+
+
+def ok(root, **kw):
+    plan = sdlc.install(root, **kw)
+    assert not plan.problems, plan.problems
+    return plan
+
+
+def test_a_fresh_install_is_healthy_and_repeating_it_changes_nothing(root):
+    ok(root)
+    assert errors(root) == []
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    plan = ok(root)
+    assert {a for a, _ in plan.actions} == {"unchanged"}
+    assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_the_repos_own_text_and_settings_survive(root):
+    (root / "AGENTS.md").write_text("# Mine\n\nHouse rules.\n")
+    (root / ".claude").mkdir()
+    (root / ".claude/settings.json").write_text(json.dumps({"permissions": {"deny": ["x"]}, "hooks": {
+        "PreToolUse": [{"matcher": "Edit", "hooks": []}], "Stop": []}}))
+    ok(root)
+    agents = (root / "AGENTS.md").read_text()
+    assert agents.startswith("# Mine\n\nHouse rules.\n") and "## Pull requests" in agents
+    settings = json.loads((root / ".claude/settings.json").read_text())
+    assert settings["permissions"] == {"deny": ["x"]} and "Stop" in settings["hooks"]
+    assert len(settings["hooks"]["PreToolUse"]) == 2
+    (root / "AGENTS.md").write_text(agents + "\nMore of mine.\n")
+    ok(root)
+    assert errors(root) == [] and "More of mine." in (root / "AGENTS.md").read_text()
+
+
+@pytest.mark.parametrize("path,edit,message", [
+    ("scripts/pr-gate/pr_gate.py", lambda t: t + "\n# hi\n", "template owns it"),
+    ("scripts/pr-gate/config.json", lambda t: t.replace("pnpm check", "true"), "template owns it"),
+    ("AGENTS.md", lambda t: t.replace("Work test first", "Work"), "inside the psf block"),
+    ("AGENTS.md", lambda t: t.replace(sdlc.END, ""), "damaged"),
+    ("AGENTS.md", lambda t: "# gone\n", "block is missing"),
+    (".claude/settings.json", lambda t: "{}", "hook is missing"),
+    (".claude/settings.json", lambda t: t.replace('"Bash"', '"Edit"'), "hook is missing"),
+    (".claude/settings.json", lambda t: "[", "not valid JSON"),
+    (".github/PULL_REQUEST_TEMPLATE.md", lambda t: "<<<<<<< a\n" + t, "conflict markers"),
+    ("sdlc.yml", lambda t: t.replace("pnpm check", "true"), "changed since the last install"),
+    ("sdlc.yml", lambda t: t.replace("kind: web", "kind: toaster"), "kind must be"),
+])
+def test_doctor_names_each_kind_of_drift(root, path, edit, message):
+    ok(root)
+    target = root / path
+    target.write_text(edit(target.read_text()))
+    found = errors(root)
+    assert len(found) == 1 and path in found[0] and message in found[0], found
+    assert main(["template", "doctor"]) == 1
+
+
+def test_doctor_reports_missing_files_and_a_missing_or_broken_lock(root):
+    assert "not installed" in errors(root)[0]
+    ok(root)
+    (root / "REVIEW.md").unlink()
+    assert errors(root) == ["REVIEW.md is missing; run `psf template install`"]
+    lock = json.loads((root / "sdlc.lock.json").read_text())
+    for bad in ("{", "[]", json.dumps({**lock, "schema": "psf.sdlc-lock/v9"}),
+                json.dumps({**lock, "files": {"../x": {"owner": "vendored", "sha256": "0"}}})):
+        (root / "sdlc.lock.json").write_text(bad)
+        assert len(errors(root)) == 1 and "sdlc.lock.json" in errors(root)[0]
+
+
+def test_doctor_does_not_trust_an_edited_lock(root):
+    ok(root)
+    gate, path = root / "scripts/pr-gate/pr_gate.py", root / "sdlc.lock.json"
+    lock = json.loads(path.read_text())
+    gate.write_text("# neutered\n")
+    lock["files"]["scripts/pr-gate/pr_gate.py"]["sha256"] = sdlc.sha("# neutered\n")
+    path.write_text(json.dumps(lock))
+    assert "is wrong about scripts/pr-gate/pr_gate.py" in errors(root)[0]
+    gate.unlink()
+    del lock["files"]["scripts/pr-gate/pr_gate.py"]
+    path.write_text(json.dumps(lock))
+    assert "is wrong about scripts/pr-gate/pr_gate.py" in errors(root)[0]
+
+
+def test_doctor_does_not_call_an_unchecked_lock_healthy(root, capsys):
+    ok(root)
+    path = root / "sdlc.lock.json"
+    path.write_text(path.read_text().replace('"template": "', '"template": "9.'))
+    assert main(["template", "doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "healthy" not in out and "lock not checked" in out
+
+
+def test_a_blocked_init_leaves_nothing_behind(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/PULL_REQUEST_TEMPLATE.md").write_text("## Summary\n")
+    args = ["template", "init", "--kind", "python", "--check", "true", "--project", "demo"]
+    assert main(args) == 1 and "added" not in capsys.readouterr().out
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".git", ".github"]
+    (tmp_path / "sdlc.lock.json").write_text("{")
+    assert main([*args, "--keep-mine"]) == 2 and not (tmp_path / "sdlc.yml").exists()
+    (tmp_path / "sdlc.lock.json").unlink()
+    assert main([*args, "--keep-mine"]) == 0 and main(["template", "doctor"]) == 0
+    assert "lacks headings the pr-gate requires: Why" in capsys.readouterr().out
+
+
+def test_an_install_that_would_lose_work_writes_nothing(root):
+    (root / ".github").mkdir()
+    (root / ".github/PULL_REQUEST_TEMPLATE.md").write_text("our own template\n")
+    before = sorted(root.rglob("*"))
+    plan = sdlc.install(root)
+    assert plan.problems and sorted(root.rglob("*")) == before
+    ok(root, keep_mine=True)
+    assert (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text() == "our own template\n"
+    assert errors(root) == []
+    ok(root)                                             # kept once, not asked again
+    ok(root, force=True)
+    assert "## Blast Radius" in (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
+
+
+def test_a_failed_write_puts_everything_back(root, monkeypatch):
+    (root / "AGENTS.md").write_text("mine\n")
+    real = type(root).write_bytes
+
+    def write(self, data):
+        if self.name == "SDLC.md":
+            raise OSError("disk full")
+        return real(self, data)
+
+    monkeypatch.setattr(type(root), "write_bytes", write)
+    with pytest.raises(sdlc.TemplateError, match="disk full"):
+        sdlc.install(root)
+    assert (root / "AGENTS.md").read_text() == "mine\n"
+    assert not (root / "sdlc.lock.json").exists() and not (root / "scripts/pr-gate/pr_gate.py").exists()
+
+
+def test_an_upgrade_merges_the_pr_template_and_replaces_the_gate(root, monkeypatch):
+    ok(root)
+    template = root / ".github/PULL_REQUEST_TEMPLATE.md"
+    template.write_text(template.read_text() + "\n<!-- our reminder -->\n")
+    real = sdlc._template
+    monkeypatch.setattr(sdlc, "_template", lambda name: {
+        "pr_gate.py": real(name) + "# v2\n",
+        "PULL_REQUEST_TEMPLATE.md": real(name).replace("Fixes #\n", "Closes #\n")}.get(name, real(name))
+        if name in ("pr_gate.py", "PULL_REQUEST_TEMPLATE.md") else real(name))
+    ok(root)
+    assert "Closes #" in template.read_text() and "our reminder" in template.read_text()
+    assert (root / "scripts/pr-gate/pr_gate.py").read_text().endswith("# v2\n")
+    assert errors(root) == []
+
+
+def test_switching_the_runner_adds_and_removes_the_workflow(root):
+    ok(root)
+    workflow, adapter = root / ".github/workflows/pr-gate.yml", root / "sdlc.yml"
+    assert not workflow.exists()
+    adapter.write_text(adapter.read_text().replace("runner: local", "runner: actions"))
+    ok(root)
+    assert workflow.exists()
+    adapter.write_text(adapter.read_text().replace("runner: actions", "runner: local"))
+    ok(root)
+    assert not workflow.exists() and errors(root) == []
+
+
+def test_the_workflow_never_checks_out_or_runs_pr_code():
+    import yaml
+
+    job = yaml.safe_load(sdlc._template("pr-gate.yml"))
+    assert "pull_request_target" in job[True]                  # YAML reads `on` as true
+    assert job["permissions"]["contents"] == "read"
+    steps = job["jobs"]["judge"]["steps"]
+    assert [s["with"]["ref"] for s in steps if "uses" in s] == ["${{ github.event.repository.default_branch }}"]
+    assert all("${{" not in s.get("run", "") for s in steps)   # no PR text reaches the shell
+
+
+def test_a_link_out_of_the_repo_is_refused(root, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "AGENTS.md"
+    outside.write_text("theirs\n")
+    (root / "AGENTS.md").symlink_to(outside)
+    assert any("leaves the repo" in p for p in sdlc.install(root).problems)
+    assert outside.read_text() == "theirs\n"
+
+
+@pytest.mark.parametrize("text", [
+    "", "[]", "schema: psf.adapter/v2", "schema: psf.adapter/v1\nproject: A b\nkind: web\ncheck: [x]",
+    "schema: psf.adapter/v1\nproject: a\nkind: web", "schema: psf.adapter/v1\nproject: a\nkind: web\ncheck: x",
+    "schema: psf.adapter/v1\nproject: a\nkind: web\ncheck: [x]\ntypo: 1",
+    "schema: psf.adapter/v1\nproject: a\nkind: web\ncheck: [x]\nverify: {screenshots: maybe}", "a: [",
+])
+def test_bad_adapters_are_refused(text):
+    with pytest.raises(AdapterError):
+        parse_adapter(text)
+
+
+def test_cli_init_install_doctor(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    args = ["template", "init", "--kind", "mac-app", "--check", 'swift test --filter "A: b"', "--project", "demo"]
+    assert main(args) == 2 and not (tmp_path / "sdlc.yml").exists()      # not a git repo
+    (tmp_path / ".git").mkdir()
+    assert main(args) == 0
+    assert main(["template", "doctor", "--json"]) == 0
+    assert "not a web page" not in capsys.readouterr().out
+    assert "--surface app" in (tmp_path / "docs/SDLC.md").read_text()
+    assert "phone" not in (tmp_path / "docs/SDLC.md").read_text()
+    assert main(args) == 2                                                # sdlc.yml exists
+    (tmp_path / "REVIEW.md").unlink()
+    assert main(["template", "install", "--dry-run"]) == 0 and not (tmp_path / "REVIEW.md").exists()
+    assert main(["template", "install"]) == 0 and main(["template", "doctor"]) == 0
+
+
+def test_psf_init_ignores_its_runtime_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".gitignore").write_text("node_modules")
+    assert main(["init", "--mode", "hitl", "--feedback", "hint"]) == 0
+    assert (tmp_path / ".gitignore").read_text() == "node_modules\n.psf/\n"
+    assert main(["init", "--mode", "hitl", "--feedback", "hint", "--force"]) == 0
+    assert (tmp_path / ".gitignore").read_text().count(".psf/") == 1
+
+
+def test_psf_uses_its_own_current_template():
+    repo = sdlc.TEMPLATE.parents[2]
+    assert errors(repo) == []
+    plan = sdlc.plan_install(repo)
+    assert plan.problems == [] and {a for a, _ in plan.actions} == {"unchanged"}, "run `psf template install`"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -82,6 +83,19 @@ def _load(args) -> tuple:
     return factory, log, Workflow(log)
 
 
+def _ignore_runtime() -> bool:
+    """Make git ignore `.psf/`, unless some ignore rule already covers it."""
+    ignored = subprocess.run(["git", "check-ignore", "-q", ".psf/factory.db"], capture_output=True)
+    if ignored.returncode == 0:
+        return False
+    path = Path(".gitignore")
+    text = path.read_text() if path.exists() else ""
+    if any(line.strip() in (".psf", ".psf/", "/.psf", "/.psf/") for line in text.splitlines()):
+        return False
+    path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + ".psf/\n")
+    return True
+
+
 def cmd_init(args) -> int:
     root = Path(args.factory)
     if root.exists() and any(root.iterdir()) and not args.force:
@@ -116,6 +130,8 @@ def cmd_init(args) -> int:
     (root / "agents").mkdir(parents=True, exist_ok=True)
     write_scaffold(root, Path("."), upstream, fb_mode, mode, force=True)
     Path(".psf").mkdir(exist_ok=True)
+    if _ignore_runtime():
+        print("added .psf/ to .gitignore (local ledger and worktrees; never commit it)")
     from .evaluation import ensure_eval_dir
 
     ensure_eval_dir("eval")
@@ -161,6 +177,68 @@ def cmd_upgrade(args) -> int:
         return 2
     if args.resolved and not rep.applied and not (args.pretend or args.check):
         return 1                           # refused: the conflict is still unresolved
+    return 0
+
+
+def cmd_template(args) -> int:
+    """The shared SDLC template: init | install | doctor."""
+    from . import adapter as ad, sdlc
+
+    root, created = Path("."), None
+    try:
+        if args.force and args.keep_mine:
+            raise sdlc.TemplateError("choose one of --force and --keep-mine")
+        if args.action == "init" and args.dry_run:
+            raise sdlc.TemplateError("--dry-run works with install, not init")
+        if args.action != "doctor" and not (root / ".git").exists():
+            raise sdlc.TemplateError("run this at the root of a git repository")
+        if args.action == "doctor":
+            found = sdlc.doctor(root)
+            errors = [f for f in found if f.level == "error"]
+            if args.json:
+                print(json.dumps({"healthy": not errors, "findings": [vars(f) for f in found]}, indent=2))
+            else:
+                for f in found:
+                    print(f"  {f.level:5} {f.path}: {f.message}")
+                partly = any("was not checked" in f.message for f in found)
+                print(f"template doctor: {'drift' if errors else 'no drift found, lock not checked' if partly else 'healthy'}")
+            return 1 if errors else 0
+        if args.action == "init":
+            path = root / ad.ADAPTER_REL
+            if path.exists():
+                raise sdlc.TemplateError(f"{ad.ADAPTER_REL} exists; edit it, then run `psf template install`")
+            if not args.kind or not args.check:
+                raise sdlc.TemplateError("init needs --kind and at least one --check command")
+            name = args.project or re.sub(r"[^a-z0-9]+", "-", root.resolve().name.lower()).strip("-")
+            text = ad.starter(name, args.kind, args.check, args.runner)
+            ad.parse_adapter(text)
+            path.write_text(text, encoding="utf-8")
+            created = path
+        if args.dry_run:
+            plan = sdlc.plan_install(root, force=args.force, keep_mine=args.keep_mine)
+        else:
+            plan = sdlc.install(root, force=args.force, keep_mine=args.keep_mine)
+        if args.action == "init":
+            if not plan.problems:
+                print(f"wrote {ad.ADAPTER_REL}")
+                created = None
+    except (sdlc.TemplateError, ad.AdapterError, OSError) as e:
+        print(f"template: {e}", file=sys.stderr)
+        return 2
+    finally:
+        if created:                        # init failed: leave nothing behind
+            created.unlink()
+    if plan.problems:
+        for problem in plan.problems:
+            print(f"  blocked  {problem}", file=sys.stderr)
+        print("template: nothing was written", file=sys.stderr)
+        return 1
+    for action, path in plan.actions:
+        if action != "unchanged":
+            print(f"  {action:8} {path}")
+    print(f"template {plan.lock['template']}: {'planned' if args.dry_run else 'installed'}")
+    if ("updated", "scripts/pr-gate/config.json") in plan.actions:
+        print("If the project check changed, the PR needs `Check changed: <old, new and why>` under Verification.")
     return 0
 
 
@@ -948,10 +1026,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_upgrade)
 
+    s = sub.add_parser("template", help="the shared SDLC template: same PR structure and QA in every repo")
+    s.add_argument("action", choices=["init", "install", "doctor"],
+                   help="init: write sdlc.yml and install; install: apply or upgrade; doctor: check for drift")
+    s.add_argument("--kind", choices=["web", "mac-app", "ios-app", "python", "newsletter", "library"], help="init: what the repo is")
+    s.add_argument("--check", action="append", default=[], help="init: a command of the project check (repeat)")
+    s.add_argument("--project", help="init: short project name (default: the folder name)")
+    s.add_argument("--runner", choices=["local", "actions"], default="local",
+                   help="init: actions also judges every push in GitHub Actions (uses minutes)")
+    s.add_argument("--dry-run", action="store_true", help="install: show the plan, write nothing")
+    s.add_argument("--force", action="store_true", help="replace local edits that block the install")
+    s.add_argument("--keep-mine", action="store_true",
+                   help="keep your version of a PR template that clashes, and count it as merged")
+    s.add_argument("--json", action="store_true", help="doctor: machine-readable output")
+    s.set_defaults(func=cmd_template)
+
     s = sub.add_parser("validate", help="compile-check the factory definition")
     s.set_defaults(func=cmd_validate)
 
-    s = sub.add_parser("run", help="run one goal through the factory")
+    s = sub.add_parser("run", help="run one goal through the factory",
+                       epilog="PSF_TIMEOUT sets the seconds allowed per agent call (default 900). "
+                              "Raise it for long builds: PSF_TIMEOUT=3600 psf run ...")
     s.add_argument("goal")
     s.add_argument("--no-approve", action="store_true", help="stop at SPEC_REVIEW and wait")
     s.add_argument("--finish", action="store_true", default=True)

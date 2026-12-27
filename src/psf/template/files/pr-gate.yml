@@ -1,0 +1,37 @@
+name: pr-gate
+
+# Judges the PR's structure and receipts and sets the `pr-gate` commit status on the exact head commit.
+# `pull_request_target` runs this file from the base branch and the gate from the default branch, so a PR cannot change
+# what judges it. That is
+# safe only because the job never checks out or runs the PR's code: it reads the PR through the API. Keep it that way.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  checks: read
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # Exit 1 means "judged: not ready", which the `pr-gate` status shows. Any other error fails this job.
+      - name: Judge the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/pr-gate/pr_gate.py gate --pr "$PR" --repo "$REPO" --status || [ $? -eq 1 ]

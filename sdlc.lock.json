@@ -1,0 +1,41 @@
+{
+  "adapter_sha256": "d45ab5a5008c1c83eb1c2148b9f04c0111cc406c7aebc7881c65a38f474bed0c",
+  "files": {
+    ".claude/settings.json": {
+      "owner": "block",
+      "sha256": "54b6ce52132d7aea43e8f889247e610ed60890cf15a25b9339b751ebb6c361f7"
+    },
+    ".github/PULL_REQUEST_TEMPLATE.md": {
+      "base": "<!-- Title: type(scope): subject. Keep every heading, in this order. Write `None: <reason>` when one does not apply.\n     Long logs go in a PR comment. The `pr-gate` check fails on a missing, empty or reordered section. -->\nFixes #\n\n## Why\n\n## What changed\n\n## Scope\n\n## Tradeoffs\n\n## Blast Radius\n\n## Verification\n<!-- Tests first: name the test that failed before the change and passes now, or `none, <reason>`. -->\nTests first:\n",
+      "owner": "managed",
+      "sha256": "b7912d73ceb45b8a6224c97631fbf7fa6f60efd361f83872434eacdef0fbfe95"
+    },
+    ".github/PULL_REQUEST_TEMPLATE/tiny.md": {
+      "base": "<!-- Tiny = copy, styling or docs only. No logic and no protected path; the `pr-gate` check rejects anything else. -->\nSize: tiny\n\n## What changed\n\n## Verification\n<!-- What you looked at, and how. -->\n",
+      "owner": "managed",
+      "sha256": "4f5017754d903ed76acb4ed7fe473d7e9c9840da7593a4e55d3d85055e0b510c"
+    },
+    "AGENTS.md": {
+      "owner": "block",
+      "sha256": "898126f2fb920f94b9e12ed7242ea7b20b99cfe6d04768562d631c75689a9114"
+    },
+    "REVIEW.md": {
+      "owner": "block",
+      "sha256": "bf0fae92f7d67599888d41a309792ed522efedf68c47946388d9fd30180689d0"
+    },
+    "docs/SDLC.md": {
+      "owner": "block",
+      "sha256": "4ef23acdcf33bf48489d1ae25e7afb2560ea1fe303d730b1e26a073f4cdb7ea9"
+    },
+    "scripts/pr-gate/config.json": {
+      "owner": "vendored",
+      "sha256": "e00bc61f1e424aea7ae03bce1806d6524dc22c86c4c57344ae1acb1b635aaa73"
+    },
+    "scripts/pr-gate/pr_gate.py": {
+      "owner": "vendored",
+      "sha256": "3933047fe9f1be8702988f71596f4f01f80915f8e3ac148553d253f37366eaa5"
+    }
+  },
+  "schema": "psf.sdlc-lock/v1",
+  "template": "0.1.0"
+}
