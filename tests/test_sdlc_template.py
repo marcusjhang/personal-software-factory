@@ -299,3 +299,29 @@ def test_cli_remove_dry_run_writes_nothing(root, capsys):
     assert "nothing removed yet" in capsys.readouterr().out and before == sorted(p for p in root.rglob("*"))
     assert main(["template", "remove"]) == 0
     assert not (root / "sdlc.yml").exists() and not (root / "AGENTS.md").exists()
+
+
+def test_a_claude_md_that_hides_the_rules_is_an_error(root, capsys):
+    (root / "CLAUDE.md").write_text("# Mine\n")
+    assert main(["template", "install"]) == 0
+    assert "hides AGENTS.md" in capsys.readouterr().out
+    assert any("hides AGENTS.md" in e for e in errors(root))
+    (root / "CLAUDE.md").write_text("# Mine\n@AGENTS.md\n")
+    assert errors(root) == []
+    (root / "CLAUDE.md").unlink()
+    (root / "CLAUDE.md").symlink_to("AGENTS.md")
+    assert errors(root) == []
+
+
+def test_remove_keeps_text_added_inside_a_block(root):
+    ok(root)
+    path = root / "AGENTS.md"
+    path.write_text(path.read_text().replace(sdlc.END, "- Our house rule.\n" + sdlc.END))
+    assert ("kept", "AGENTS.md") in sdlc.remove(root).actions
+    assert "Our house rule." in path.read_text()
+
+
+def test_the_tiny_path_in_the_skill_still_runs_the_checks(root):
+    ok(root)
+    text = (root / ".claude/skills/ship-change/SKILL.md").read_text()
+    assert "then do step 4" in text and "--label size:tiny" in text

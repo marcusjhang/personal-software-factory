@@ -13,7 +13,7 @@ stopped and why. Rules and commands: `docs/SDLC.md`. Never merge it yourself unl
 - For a bug, reproduce it first and find the first place that goes wrong. Fix that, not the symptom.
 - Ask only product questions, in plain words, with your recommendation first. If nobody can answer now, take the
   safest reading and write it under Tradeoffs. Decide engineering questions yourself.
-- Tiny (copy, styling, docs): edit, commit, then go to step 5 with the tiny template.
+- Tiny (copy, styling, docs; no logic): skip steps 2 and 3. Edit, commit, then do step 4. Docs only needs no Verify agent.
 
 ## 2. Map what the change touches
 Before editing, list every place that reads or writes the data or behaviour you will change: other screens, commands and
@@ -41,4 +41,6 @@ halfway, someone who is not allowed. This list becomes your tests and the Blast 
 5. Three rounds without a clean result means the approach is wrong. Stop and report.
 
 ## 5. Open the PR
-Fill in the template. Say what you did not test. Then `gh pr create`, `publish`, and report the link and the status.
+Fill in the template (`.github/PULL_REQUEST_TEMPLATE.md`; for tiny `.github/PULL_REQUEST_TEMPLATE/tiny.md`, keep its
+`Size: tiny` line and pass `--label size:tiny`). Say what you did not test. Then `gh pr create`,
+`python3 scripts/pr-gate/pr_gate.py publish --pr <n>`, and report the link and the status.

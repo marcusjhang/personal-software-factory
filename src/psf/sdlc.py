@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -319,7 +320,9 @@ def plan_remove(root: Path) -> Plan:
         if rel == SETTINGS_REL:
             new = drop_hook(mine)
         elif entry["owner"] == BLOCK:
-            new = drop_block(mine)
+            at = find_block(mine)
+            own_edit = at is not None and sha(mine[at[0]:at[1]].strip()) != entry["sha256"]
+            new = mine if own_edit else drop_block(mine)
         else:
             new = None if entry["owner"] != SEEDED and sha(mine) == entry["sha256"] else mine
         if new is None:
@@ -386,6 +389,18 @@ class Finding:
     message: str
 
 
+def unread_rules(root: Path) -> str | None:
+    """Claude Code reads AGENTS.md by itself only when the repo has no CLAUDE.md."""
+    root = Path(root)
+    files = [p for p in (root / "CLAUDE.md", root / ".claude/CLAUDE.md", root / "CLAUDE.local.md") if p.is_file()]
+    for path in files:
+        if (root / "AGENTS.md").exists() and path.samefile(root / "AGENTS.md"):
+            return None
+        if re.search(r"(?m)(?:^|\s)@(?:\.{1,2}/)?AGENTS\.md\b", path.read_text(encoding="utf-8", errors="replace")):
+            return None
+    return f"{files[0].relative_to(root)} hides AGENTS.md from Claude Code; add the line `@AGENTS.md` to it" if files else None
+
+
 def doctor(root: Path) -> list[Finding]:
     """Read-only. Any error means the installed template is not what the lock says."""
     root = Path(root)
@@ -396,6 +411,8 @@ def doctor(root: Path) -> list[Finding]:
     if lock is None:
         return [Finding("error", LOCK_REL, "the SDLC template is not installed; run `psf template init`")]
     out, adapter = [], None
+    if unread_rules(root):
+        out.append(Finding("error", "AGENTS.md", unread_rules(root)))
     try:
         adapter = load_adapter(root)
         if _adapter_sha(root) != lock.get("adapter_sha256"):

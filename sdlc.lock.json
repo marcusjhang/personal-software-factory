@@ -7,7 +7,7 @@
     },
     ".claude/skills/ship-change/SKILL.md": {
       "owner": "vendored",
-      "sha256": "007813b64be23e7949d9bcc81055dd104f3f972cdefb8012c508f46777524714"
+      "sha256": "8142fd67ee050946c5c8e367bbab977508139e6098f8539b84da5264336aa4e5"
     },
     ".claude/skills/verify-psf/SKILL.md": {
       "owner": "seeded",
@@ -33,7 +33,7 @@
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "9bd02cf8de5981f8d19e226c270fc8dbbeb3c287b9e724e56987a981b1cfcd90"
+      "sha256": "525f9b75214ee93b50c57227ba9ec243561e938e75586469a8916a0d6194f91c"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",
@@ -45,7 +45,7 @@
     },
     "scripts/pr-gate/release.py": {
       "owner": "vendored",
-      "sha256": "710195f6fec6cf59a6397f909a9dbf4de001e185e5bf02af4d1d863c49e4475b"
+      "sha256": "45dbcc58e8f79d92553f3080a4ad959e8c2386e87e4db779584dd26442430268"
     }
   },
   "schema": "psf.sdlc-lock/v1",

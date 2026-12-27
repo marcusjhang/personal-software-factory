@@ -13,8 +13,9 @@ Second part of the shared SDLC template (template 0.2.0). Evidence is in the PR.
 - **`scripts/pr-gate/release.py`**: a release check for placeholders, unfinished code, dead controls, new-user setup, empty
   and error states, and known serious bugs.
 - **`psf template remove`**.
+- `psf template doctor` fails when a `CLAUDE.md` hides `AGENTS.md`, and so the rules, from Claude Code.
 - **`scripts/prove_factory.py`** and `canaries/`: installs, upgrades, rolls back, removes and uses the template on five real
-  repos, and breaks each PR rule once on each.
+  repos, and breaks 28 or 29 PR rules one at a time on each.
 
 ### Changed
 - `REVIEW.md` tells the reviewer how to look for a bug, and counts a missed part of the request as Important.

@@ -36,7 +36,8 @@ reviewer was, so whoever merges reads the evidence.
 ### Before a release
 Merged PRs do not make a finished product. On the commit you want to release:
 1. `python3 scripts/pr-gate/release.py scan` lists placeholders, unfinished code and controls that do nothing. Fix them.
-   A line that is meant to be there ends with `release-ok: <reason>`.
+   A line that is meant to be there ends with `release-ok: <reason>`, or is listed in `release-ok.txt` as
+   `<path> | <text on that line> | <reason>`.
 2. `python3 scripts/pr-gate/pr_gate.py run-check`
 3. A fresh agent who did not build it uses the product as a new user, from an empty start, following
    `.claude/skills/@@VERIFY@@/SKILL.md`: set up, every main flow, empty screens, errors. Record what it found:

@@ -112,7 +112,7 @@ class Canary:
         self.psf("remove")
         verify = self.repo / ".claude/skills/verify-canary/SKILL.md"
         kept = verify.exists()
-        shutil.rmtree(self.repo / ".claude", ignore_errors=True)
+        shutil.rmtree(verify.parent, ignore_errors=True)       # only this: anything else left behind is a failure
         self.commit("template: removed")
         self.note("lifecycle", "remove leaves only the app and its own verify notes", kept and self.tree() == plain)
         self.sh("git", "reset", "-q", "--hard", "HEAD~1")

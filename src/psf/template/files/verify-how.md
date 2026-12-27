@@ -7,7 +7,7 @@ screenshot: text cut off, overlap, sideways scrolling, unreadable contrast.
 === mac-app
 ## 2. Run it
 Build and open the real app, not only its tests, with throwaway settings and data. Drive it as a user would (UI tests,
-`osascript`, or by hand). Capture its window with `screencapture -x -o -l <window id>`. Look at every screenshot. Quit and
+`osascript`, or by hand). Capture its window with `screencapture -x -o -l <window id> app-<flow>.png`. Look at every screenshot. Quit and
 reopen it, and check that what should be kept is kept. Try light and dark mode when the change is visible.
 === ios-app
 ## 2. Run it

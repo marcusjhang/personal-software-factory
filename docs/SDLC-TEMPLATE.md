@@ -27,6 +27,9 @@ Commit everything it writes, including `sdlc.lock.json`.
 | a marked part of `AGENTS.md`, `REVIEW.md`, `docs/SDLC.md` | block | free outside the markers |
 | one hook in `.claude/settings.json` | block | everything else in the file is yours |
 
+If the repo has a `CLAUDE.md`, it must contain the line `@AGENTS.md`; without it Claude Code never reads the rules, and
+`doctor` fails. After changing the surfaces in `sdlc.yml`, update your verify skill by hand: it is yours.
+
 If an install would lose local work, it writes nothing and names the file. `--keep-mine` keeps your PR template;
 `--force` takes the template's version.
 
@@ -56,8 +59,8 @@ screenshots, `mac-app` the app, `ios-app` an iPhone, `newsletter` the email. `py
 
 A set of merged PRs is not a finished product. `scripts/pr-gate/release.py check` says `ready` for a commit only when:
 - no shipped file has placeholder text, unfinished code, a control that does nothing or a sample address
-  (`release-ok: <reason>` on the line allows one);
-- the project check passed on that commit;
+  (`release-ok: <reason>` on the line, or a line in `release-ok.txt`, allows one);
+- the project check passed on that commit (read from GitHub when it runs in CI);
 - someone who did not build it used the product as a new user and recorded: first setup, main flows, empty states, error
   states, and that no serious bug is known.
 

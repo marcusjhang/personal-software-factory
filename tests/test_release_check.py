@@ -103,3 +103,51 @@ def test_a_damaged_record_is_not_a_pass(run):
     path.write_text(json.dumps({**json.loads(path.read_text()), "items": []}))
     code, out = run("check")
     assert code == 1 and "malformed" in out
+
+
+@pytest.mark.parametrize("name,text", [
+    ("Clock__swift", "// TODO: draw the hands"), ("BlockEditor__tsx", "// TODO x"), ("unlock__py", "# FIXME"),
+    ("issue__md", "Lorem ipsum"), ("README__md", "## Setup\nTODO"), ("mail__mjml", "<p>Lorem ipsum</p>"), ("run__sh", "# TODO"),
+    ("post__astro", "<h1>Coming soon</h1>")])
+def test_scan_reads_every_shipped_text_file(run, name, text):
+    run.commit(**{name: text + "\n"})
+    assert run("scan")[0] == 1
+
+
+def test_exceptions_for_files_that_cannot_hold_a_note(run):
+    run.commit(en__json='{"hint": "name@example.com"}\n')
+    assert run("scan")[0] == 1
+    (run.repo / "release-ok.txt").write_text("# allowed\nen.json | name@example.com | shown as a format hint\n")
+    run.commit()
+    assert run("scan")[0] == 0
+    (run.repo / "release-ok.txt").write_text("en.json | name@example.com |\n")
+    run.commit()
+    code, out = run("scan")
+    assert code == 3 and "release-ok.txt:1" in out
+
+
+def test_blank_names_are_refused(run):
+    code, out = run.record(reviewer=" ")
+    assert code == 1 and "reviewer is blank" in out
+
+
+@pytest.mark.parametrize("state,want", [("success", 0), ("failure", 1), (None, 1)])
+def test_a_check_that_runs_in_ci_must_have_passed(run, tmp_path, monkeypatch, state, want):
+    import os
+    text = (run.repo / "sdlc.yml").read_text().replace("# ci_checks: [ci]", "ci_checks: [ci]")
+    assert "\nci_checks: [ci]" in text
+    (run.repo / "sdlc.yml").write_text(text)
+    assert not sdlc.install(run.repo).problems
+    run.commit()
+    runs = [{"name": "ci", "status": "completed", "conclusion": state}] if state else []
+    gh = tmp_path / "bin/gh"
+    gh.parent.mkdir()
+    gh.write_text(f"#!{sys.executable}\nimport sys\nprint({json.dumps(json.dumps([{'check_runs': runs}]))} "
+                  "if 'check-runs' in sys.argv[2] else '[[]]')\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
+    run("run-check", script="pr_gate.py")
+    run.record()
+    code, out = run("check", "--repo", "o/r")
+    assert code == want, out
+    assert want == 0 or "CI check `ci`" in out

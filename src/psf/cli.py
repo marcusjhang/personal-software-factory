@@ -245,6 +245,8 @@ def cmd_template(args) -> int:
     print(f"template {plan.lock['template']}: {'planned' if args.dry_run else 'installed'}")
     if ("updated", "scripts/pr-gate/config.json") in plan.actions:
         print("If the project check changed, the PR needs `Check changed: <old, new and why>` under Verification.")
+    if sdlc.unread_rules(root):
+        print(f"To do: {sdlc.unread_rules(root)}")
     return 0
 
 
