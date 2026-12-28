@@ -88,12 +88,13 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
     Returns ``(pr_url, error)``. This is the only function in PSF that performs
     an external write, and it is only called when the operator opts in.
     """
-    from .workspace import staged_secrets, worktree_problem
+    from .workspace import branch_problem, staged_secrets, worktree_problem
 
     ws = str(workspace)
-    problem = worktree_problem(Path(ws), Path(ws).parents[2])       # <repo>/.psf/worktrees/<id>
-    if problem:
-        return None, problem
+    top, head = Path(ws).parents[2], f"psf/{Path(ws).name}"        # <repo>/.psf/worktrees/<id>
+    problem = worktree_problem(Path(ws), top, head) or branch_problem(Path(ws), top, head)
+    if problem:     # the item is finished, so the last step is another one here
+        return None, problem.replace(f"run `psf handoff {Path(ws).name}`", "commit, push and open the PR by hand")
     rc, _, err = _run(["git", "add", "-A"], cwd=ws)
     if rc != 0:
         return None, f"git add failed: {err}"
@@ -108,9 +109,6 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
         if rc != 0:
             return None, f"git commit failed: {err}"
 
-    rc, head, err = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ws)
-    if rc != 0:
-        return None, f"cannot resolve branch: {err}"
     rc, _, err = _run(["git", "push", "-u", remote, head], cwd=ws)
     if rc != 0:
         return None, f"git push failed: {err or f'exit code {rc}'}"

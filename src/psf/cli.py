@@ -446,13 +446,14 @@ def _stopped(args, wf, work_id: str, resume: str) -> int:
     from .foreman import resumable
 
     w = wf.fold(work_id)
-    ledger = f" --ledger {shlex.quote(args.ledger)}" if args.ledger != DEFAULT_LEDGER else ""
+    paths = "".join(f" --{name} {shlex.quote(getattr(args, name))}" for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
+                    if getattr(args, name) != default)
     if resumable(w):
         how = resume
     elif w.state == "HANDOFF" or w.blocked_from == "HANDOFF":
-        how = f"psf{ledger} handoff {work_id}"
+        how = f"psf{paths} handoff {work_id}"
     elif w.state == "BLOCKED":
-        how = f"psf{ledger} unblock {work_id}, and then {resume}"
+        how = f"psf{paths} unblock {work_id}, and then {resume}"
     else:
         how = ""
     print(f"stopped: {work_id} is {w.state}" + (f"\n  to go on: {how}" if how else ""), file=sys.stderr)
@@ -607,7 +608,7 @@ def cmd_eval_e2e_live(args) -> int:
 def cmd_cancel(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
-    if w.state == "BLOCKED" and w.blocked_from == "HANDOFF":
+    if "HANDOFF" in (w.state, w.blocked_from):
         print(f"{w.id} cannot be cancelled: its work is approved and only has to be saved, with `psf handoff {w.id}`", file=sys.stderr)
         return 5
     if w.state == "BLOCKED":

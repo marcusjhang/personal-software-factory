@@ -134,7 +134,7 @@ def read_for_change(p: Path, *sections: str) -> dict[str, Any]:
     raw = read_raw(p)
     raw = {} if raw is None else raw
     for name, part in [("the file", raw), *((s, raw.get(s)) for s in sections if isinstance(raw, dict))]:
-        if part is not None and not isinstance(part, dict):
+        if (part or (part is not None and part is raw)) and not isinstance(part, dict):     # `feedback: off` is an empty one
             raise FactoryError(f"invalid factory definition:\n  - {p}: {name} must have `key: value` lines, not {type(part).__name__}. Nothing was changed")
     for s in sections:
         raw[s] = raw.get(s) or {}
