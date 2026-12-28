@@ -2,6 +2,17 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.3 — 2026-12-28
+
+A crashed agent no longer counts as finished work. The SDLC template is unchanged. Evidence is in the PR.
+
+### Fixed
+- `psf run` ended DONE with exit 0 when the spec, implement or review agent crashed or answered `ok: false`. Now a failed build is a failed
+  attempt: it is not verified, and the next attempt gets the reason. A failed spec or review ends BLOCKED.
+- A failed verifier fails the check also when its output says `passed: true`.
+- `psf run` and `psf resume` print which agent failed and why. After a failed review, `psf unblock` and `psf resume` continue with the same build
+  when the run used `--git`.
+
 ## 0.4.2 — 2026-12-28
 
 One gap in the PR hook closed (template 0.2.2). Evidence is in the PR.

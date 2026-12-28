@@ -354,6 +354,12 @@ def cmd_harness(args) -> int:
     return 0
 
 
+def _print_blocked(result) -> None:
+    for f in result.findings or []:
+        if result.work.state == "BLOCKED" and re.match(r"handoff commit failed|the \w+ agent failed: ", f):
+            print(f"  BLOCKED: {f}", file=sys.stderr)
+
+
 def cmd_run(args) -> int:
     factory, log, wf = _load(args)
     if getattr(args, "runner", None):
@@ -419,9 +425,7 @@ def cmd_run(args) -> int:
         print("  diff:")
         for line in result.diff.splitlines()[:20]:
             print("    " + line)
-    for f in result.findings or []:
-        if f.startswith("handoff commit failed"):
-            print(f"  BLOCKED: {f}", file=sys.stderr)
+    _print_blocked(result)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
         return 4
@@ -537,9 +541,7 @@ def cmd_resume(args) -> int:
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
     print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest} (approved spec kept)")
-    for f in result.findings or []:
-        if f.startswith("handoff commit failed"):
-            print(f"  BLOCKED: {f}", file=sys.stderr)
+    _print_blocked(result)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
         return 4
