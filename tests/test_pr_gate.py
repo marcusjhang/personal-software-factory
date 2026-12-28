@@ -759,14 +759,25 @@ def test_publish_that_cannot_post_a_result_does_not_leave_the_old_green(repo):
     assert p.returncode == g.CANNOT_JUDGE and repo.gh()["statuses"][-1][1] == "state=error"
 
 
-def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo):
+@pytest.mark.parametrize("damage,said", [
+    (lambda f: f.write_text("{"), "could not judge: unreadable check record; make it again"),
+    (lambda f: f.write_text("[]"), "could not judge: the check record is for something else; make it again"),
+    (lambda f: (f.unlink(), f.mkdir()), "could not judge; the output of the gate says why")])          # the error names a local path
+def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo, damage, said):
     repo.record_all()
     repo.gh()
     assert publish(repo).returncode == 0
-    Path(repo.sh("git", "rev-parse", "--absolute-git-dir"), "pr-gate", repo.sh("git", "rev-parse", "HEAD"), "check.json").write_text("{")
+    damage(Path(repo.sh("git", "rev-parse", "--absolute-git-dir"), "pr-gate", repo.sh("git", "rev-parse", "HEAD"), "check.json"))
     assert publish(repo).returncode == g.CANNOT_JUDGE
     assert repo.gh()["statuses"][-1][1] == "state=error"
-    assert "unreadable check record" in str(repo.gh()["statuses"][-1]) and str(repo.root) not in str(repo.gh()["statuses"][-1])        # public
+    assert f"description={said}" in repo.gh()["statuses"][-1]
+
+
+@pytest.mark.parametrize("why,shown", [
+    ("fatal: not a git repository: /Users/ann lee/x", False), ("cannot open '/home/ann/x'", False), ("C:\\Users\\ann\\x", False), ("see ~/x", False),
+    ("gh api repos/o/r/pulls/7 failed: HTTP 502 (https://api.github.com/repos/o/r)", True), ("the PR's head or base moved while judging", True)])
+def test_a_public_status_never_names_a_local_path(why, shown):
+    assert g.public_reason(g.GateError(why)) == (f"could not judge: {why}" if shown else "could not judge; the output of the gate says why")
 
 
 def test_publish_from_another_commit_leaves_the_status_alone(repo):

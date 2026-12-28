@@ -615,6 +615,12 @@ def status_context(pr: dict) -> str:
     return STATUS_CONTEXT if pr["base"] == pr["default"] else f"{STATUS_CONTEXT}/{pr['base']}"
 
 
+def public_reason(why: Exception) -> str:
+    """Everyone can read a status, so a reason that names a local path, and with it a user, stays in the terminal."""
+    has_path = re.search(r"""(?<![\w:/.])/\w|\\""", str(why))
+    return "could not judge; the output of the gate says why" if has_path else f"could not judge: {why}"
+
+
 def replace_old_status(repo: str, number: int, why: Exception, only_at: str = "") -> None:
     """An earlier success on this commit must not outlive a judge that could not finish."""
     try:
@@ -622,7 +628,7 @@ def replace_old_status(repo: str, number: int, why: Exception, only_at: str = ""
         if only_at and raw["head"]["sha"] != only_at:
             return
         where = {"base": raw["base"]["ref"], "default": raw["base"]["repo"]["default_branch"]}
-        set_status(repo, raw["head"]["sha"], status_context(where), "error", f"could not judge: {why}")
+        set_status(repo, raw["head"]["sha"], status_context(where), "error", public_reason(why))
     except Exception as also:
         print(f"pr-gate: the old status may still show; could not replace it: {also}", file=sys.stderr)
 
