@@ -539,8 +539,32 @@ def cmd_record(args) -> int:
     return report(rec, cfg)
 
 
+def repo_from_url(url: str) -> str:
+    """`owner/name` from the URL of a git remote, or "" when it does not show one: a local path, or more folders than two."""
+    m = re.fullmatch(r"(?:(?!file:)[\w+.-]+://[^/]+/|(?:[^/:@]+@)?[^/:@]+:)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url.strip())
+    return m[1] if m else ""
+
+
 def repo_name(args) -> str:
-    return args.repo or run("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+    """The repo that gets the PRs. With another remote than `origin`, `gh` would name the wrong one."""
+    if args.repo:
+        return args.repo
+    hint = "pass --repo <owner/name>"
+    try:
+        remote = local_config().get("remote", "origin") if (top() / CONFIG_PATH).exists() else "origin"
+    except GateError:            # judging reports the broken config; it must still find the PR, to replace an old success
+        adapter = top() / "sdlc.yml"
+        named = re.search(r"""^remote:\s*["']?([\w.-]+)""", adapter.read_text(encoding="utf-8"), re.M) if adapter.exists() else None
+        remote = named[1] if named else "origin"
+    if remote == "origin":
+        return run("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+    try:
+        name = repo_from_url(run("git", "remote", "get-url", remote))
+    except GateError:
+        raise GateError(f"this checkout has no git remote `{remote}`; {hint}") from None
+    if not name:         # without the URL: it may hold a password
+        raise GateError(f"the URL of the git remote `{remote}` does not show which GitHub repo it is; {hint}")
+    return name
 
 
 def cmd_publish(args) -> int:
@@ -593,7 +617,7 @@ def trusted_rules(repo: str, pr: dict) -> "tuple[dict, int | None]":
             path = Path(d) / "pr_gate.py"
             path.write_bytes(script)
             print(f"pr-gate: judging with the gate from `{pr['default']}` at {pr['rules'][:12]}", flush=True)
-            return {}, subprocess.run([sys.executable, "-I", str(path), *sys.argv[1:]],
+            return {}, subprocess.run([sys.executable, "-I", str(path), *sys.argv[1:], "--repo", repo],
                                       env=dict(os.environ, PR_GATE_TRUSTED="1")).returncode
     return parse_config(config, pr["default"]), None
 
@@ -617,7 +641,7 @@ def status_context(pr: dict) -> str:
 
 def public_reason(why: Exception) -> str:
     """Everyone can read a status, so a reason that names a local path, and with it a user, stays in the terminal."""
-    has_path = re.search(r"""(?<![\w:/.])/\w|\\""", str(why))
+    has_path = re.search(r"""(?<![\w./-])/\S|\\""", re.sub(r"https?://[\w.-]+(:\d+)?", "url", str(why)))
     return "could not judge; the output of the gate says why" if has_path else f"could not judge: {why}"
 
 
@@ -693,6 +717,9 @@ def uses_gate(cwd: Path) -> bool:
     return run(*common, cwd=cwd) == run(*common, cwd=Path(__file__).parent)
 
 
+QUOTES = r"""["'\\]*"""          # the shell drops these, also inside a word: g"h", \gh
+GH = rf"""\bg{QUOTES}h["'\\)`]*\s+"""          # also $(which gh)
+CREATE = QUOTES + "(?:" + "|".join(QUOTES.join(word) for word in ("create", "new")) + r")\b"
 SHELL_WORD = re.compile(r"""((?:"[^"]*"|'[^']*'|[^\s"'])+)\s+""")          # quotes may be anywhere in a word
 
 
@@ -703,18 +730,18 @@ def is_pr_create(command: str) -> bool:
 
 
 def _is_pr_create(text: str) -> bool:
-    todo, seen = [(m.end(), False) for m in re.finditer(r"""\bgh["']?\s+""", text)], set()
+    todo, seen = [(m.end(), False) for m in re.finditer(GH, text)], set()
     while todo:
         at, after_pr = place = todo.pop()
         if place in seen:
             continue
         seen.add(place)
-        if after_pr and re.compile(r"""["']?(?:create|new)\b""").match(text, at):
+        if after_pr and re.compile(CREATE).match(text, at):
             return True
         found = SHELL_WORD.match(text, at)
         if not found:
             continue
-        word = found[1].strip("\"'")
+        word = re.sub(QUOTES, "", found[1])
         if word == "pr" and not after_pr:
             todo.append((found.end(), True))
         elif word.startswith("-"):
@@ -725,7 +752,7 @@ def _is_pr_create(text: str) -> bool:
             if value and (takes_value or value[1].strip("\"'")[:1] != "-"):
                 todo.append((value.end(), after_pr))
     # Words with escaped quotes defeat the reader above; this plain pattern takes any text as a word.
-    return re.search(r"""\bgh["']?\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b""", text) is not None
+    return re.search(GH + r"(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", text) is not None
 
 
 def first_cd(command: str) -> str:

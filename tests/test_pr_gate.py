@@ -379,7 +379,9 @@ def test_hook_only_stops_pr_creation(repo):
                     'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'",
                     "gh -t it\\'s pr create -b x", 'gh --repo="$(tr -d \\"<repo.txt)" pr create', 'gh -R o/r -t say\\"hi pr create',
                     "gh -t -R pr create", "bash -c 'gh -R '\\''o/r'\\'' pr create'",
-                    '"gh" pr create', "'gh' pr create --fill", '"gh" -R o/r pr new', '"/opt/my tools/gh" pr create', '"gh" "pr" create', '"gh" -R "a b" pr create', '"gh" pr -R o/r create', "'gh' -t it\\'s pr create"):
+                    '"gh" pr create', "'gh' pr create --fill", '"gh" -R o/r pr new', '"/opt/my tools/gh" pr create', '"gh" "pr" create', '"gh" -R "a b" pr create', '"gh" pr -R o/r create', "'gh' -t it\\'s pr create",
+                    'g"h" pr create', '"g"h pr new', "g'h' -R o/r pr create", "g''h pr create", "\\gh pr create", 'gh p"r" create', 'gh pr cr"eate" --fill',
+                    "$(which gh) pr create", "`which gh` pr create"):
         assert repo.hook(command).returncode == 2, command
     assert repo.hook(f"cd {repo.root} && gh pr create", cwd=repo.tmp).returncode == 2
     assert repo.gate("hook", stdin="not json").returncode == 0
@@ -775,6 +777,8 @@ def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo, da
 
 @pytest.mark.parametrize("why,shown", [
     ("fatal: not a git repository: /Users/ann lee/x", False), ("cannot open '/home/ann/x'", False), ("C:\\Users\\ann\\x", False), ("see ~/x", False),
+    ("failed: error:/Users/ann/x", False), ("C:/Users/ann/x", False), ("file:///Users/ann/x", False), ("cannot open /.ann/x", False),
+    ("see https://github.com/o/r then /Users/ann", False), ("see https://github.com/o/r,/Users/ann", False), ("gh api repos/o/r/contents/.github/x.yml?ref=a failed: HTTP 502", True),
     ("gh api repos/o/r/pulls/7 failed: HTTP 502 (https://api.github.com/repos/o/r)", True), ("the PR's head or base moved while judging", True)])
 def test_a_public_status_never_names_a_local_path(why, shown):
     assert g.public_reason(g.GateError(why)) == (f"could not judge: {why}" if shown else "could not judge; the output of the gate says why")
@@ -818,3 +822,84 @@ def test_the_hook_compares_a_docs_change_with_the_configured_remote(repo):
 def test_a_bad_remote_in_the_config_stops_the_gate(remote):
     with pytest.raises(g.GateError):
         g.valid_config({**cfg("python"), "remote": remote})
+
+
+@pytest.mark.parametrize("url,name", [
+    ("https://github.com/o/r.git", "o/r"), ("https://github.com/o/r", "o/r"), ("https://github.com/o/r/", "o/r"), ("git@github.com:o/my.app.git", "o/my.app"),
+    ("work-alias:o/r.git", "o/r"), ("ssh://git@github.com:22/o/r.git", "o/r"), ("https://me:secret@github.com/o/r.git", "o/r"),
+    ("/srv/git/o/r.git", ""), ("../o/r", ""), ("file:///srv/o/r.git", ""), ("https://gitlab.com/group/sub/r.git", ""), ("https://github.com/r", "")])
+def test_the_repo_name_comes_from_the_url_of_the_remote(url, name):
+    from psf.github import repo_from_url
+
+    assert g.repo_from_url(url) == repo_from_url(url) == name
+
+
+def two_remotes(repo, url="git@github.com:o/r.git"):
+    path = repo.root / "scripts/pr-gate/config.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "remote": "deploy"}))
+    repo.sh("git", "commit", "-qam", "remote")
+    repo.sh("git", "remote", "add", "origin", "git@github.com:someone/else.git")
+    if url:
+        repo.sh("git", "remote", "add", "deploy", url)
+
+
+def test_without_repo_the_gate_judges_the_pr_of_the_configured_remote(repo):
+    """`gh repo view` would name the other project; the fake gh does not answer it."""
+    two_remotes(repo)
+    repo.record_all()
+    repo.gh()
+    assert repo.gate("publish", "--pr", "7").returncode == 0
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert [s[1] for s in repo.gh()["statuses"]] == ["state=success"] * 2
+    fail_when("api repos/o/r/")                                           # so every question went to that repo
+    assert "HTTP 502" in repo.gate("gate", "--pr", "7").stderr
+
+
+@pytest.mark.parametrize("url", ["", "/srv/git/o/r.git", "https://me:secret@example.com/a/b/c.git"])
+def test_a_remote_without_a_clear_repo_stops_the_gate(repo, url):
+    two_remotes(repo, url)
+    repo.gh()
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == g.CANNOT_JUDGE and "secret" not in p.stderr
+    assert "pass --repo" in p.stderr and "`deploy`" in p.stderr
+    assert not repo.gh()["statuses"]
+    assert repo.gate("gate", "--pr", "7", "--repo", "o/r").returncode == 1        # the name given by hand still works
+
+
+def test_the_older_gate_on_the_default_branch_is_told_the_repo(repo):
+    """On the PR that upgrades the template: the old gate would ask `gh repo view`, which names the other project."""
+    gate = repo.root / "scripts/pr-gate/pr_gate.py"
+    new = gate.read_text()
+    repo.sh("git", "switch", "-q", "main")
+    old = new.replace('if remote == "origin":', "if True:")
+    assert old != new
+    gate.write_text(old)
+    repo.sh("git", "commit", "-qam", "older gate")
+    repo.sh("git", "switch", "-q", "change")
+    repo.sh("git", "merge", "-q", "main")
+    gate.write_text(new)
+    two_remotes(repo)
+    repo.gh()
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == 1 and "judging with the gate from `main`" in p.stdout, p.stdout + p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=failure"
+
+
+@pytest.mark.parametrize("setting", ["", "remote: deploy\n"])
+def test_a_broken_config_does_not_leave_the_old_green(repo, setting):
+    repo.gh()
+    two_remotes(repo)
+    with (repo.root / "sdlc.yml").open("a") as f:
+        f.write(setting)
+    (repo.root / "scripts/pr-gate/config.json").write_text("{")
+    repo.sh("git", "commit", "-qam", "broken")
+    repo.gh(head=repo.sh("git", "rev-parse", "HEAD"))
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"
+    lines = script.read_text().split("\n", 1)
+    script.write_text(f"{lines[0]}\nimport sys\nif sys.argv[1:3] == ['repo', 'view']: print('other/project'); sys.exit()\n{lines[1]}")
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == g.CANNOT_JUDGE
+    assert repo.gh()["statuses"][-1][1] == "state=error"
+    fail_when("api repos/o/r/")                                           # which project it asked
+    assert ("HTTP 502" in repo.gate("gate", "--pr", "7").stderr) == bool(setting)

@@ -447,10 +447,15 @@ def cmd_run(args) -> int:
         return 4
 
     if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and (args.git or getattr(args, "commit", False)):
-        from .github import available, find_pr_for_branch, publish_draft_pr
+        from .github import available, find_pr_for_branch, pr_target, publish_draft_pr
 
         if not available():
             print("  github: `gh` not available; skipping draft PR", file=sys.stderr)
+            return 0
+        try:
+            remote, pr_repo = pr_target(repo)
+        except ValueError as e:
+            print(f"  github: no draft PR: {e}", file=sys.stderr)
         else:
             wt = repo / ".psf" / "worktrees" / work.id
             branch = f"psf/{work.id}"
@@ -458,7 +463,8 @@ def cmd_run(args) -> int:
 
             def _sender():
                 url, err = publish_draft_pr(wt, title=work.goal,
-                                            body=f"Work item {work.id}\nspec {work.spec_digest}")
+                                            body=f"Work item {work.id}\nspec {work.spec_digest}",
+                                            remote=remote, repo=pr_repo)
                 if err:
                     raise RuntimeError(err)
                 return {"url": url}
@@ -466,7 +472,7 @@ def cmd_run(args) -> int:
             item = durability.record_effect(work.id, "github.pr", {"branch": branch}, key=key)
             if item.status == "UNKNOWN":
                 # reconcile by observing the remote before any resend
-                existing = find_pr_for_branch(branch)
+                existing = find_pr_for_branch(branch, pr_repo)
                 item = durability.reconcile(key, lambda: {"url": existing} if existing else None)
             if item.status != "CONFIRMED":
                 item = durability.send(key, _sender)
