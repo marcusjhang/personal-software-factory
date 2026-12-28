@@ -387,7 +387,7 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
     if findings is not None:
         findings.append(msg)
     return wf.transition(work, "BLOCKED", actor="foreman",
-                         reason=f"handoff:commit_failed: {detail}"[:500])
+                         reason=f"handoff:commit_failed: worktree kept at {ws.path}: {detail}"[:8000])
 
 
 def active_seconds(log, work_id: str) -> float:

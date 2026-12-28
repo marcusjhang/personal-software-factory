@@ -358,14 +358,16 @@ def cmd_harness(args) -> int:
 
 
 def _printable(text: str) -> str:
-    """Text of an agent, without the characters that could move the cursor, change colours or break the output."""
-    return "".join(c if c == "\n" or c.isprintable() else " " for c in text)
+    """Text of an agent for the terminal: no control characters, nothing its encoding lacks, and later lines indented,
+    so it cannot look like a line of psf."""
+    text = "".join(c if c == "\n" or c.isprintable() else " " for c in text.strip())
+    encoding = sys.stdout.encoding or "utf-8"
+    return text.encode(encoding, "replace").decode(encoding).replace("\n", "\n    ")
 
 
 def _print_blocked(result) -> None:
     if result.work.state == "BLOCKED":
-        failed = [f for f in result.findings or [] if f.startswith("handoff commit failed")]        # it also names the worktree
-        print(f"  BLOCKED: {_printable(failed[-1] if failed else result.work.why_blocked())}", file=sys.stderr)
+        print(f"  BLOCKED: {_printable(result.work.why_blocked())}", file=sys.stderr)
 
 
 def _use_harness(factory, args) -> None:
