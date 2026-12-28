@@ -249,6 +249,9 @@ def cmd_template(args) -> int:
         print("If the project check changed, the PR needs `Check changed: <old, new and why>` under Verification.")
     if sdlc.unread_rules(root):
         print(f"To do: {sdlc.unread_rules(root)}")
+    clash = None if args.dry_run else sdlc.case_clash(root, plan.lock["files"])
+    if clash:
+        print(f"To do: {clash}")
     return 0
 
 

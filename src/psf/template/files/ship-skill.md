@@ -31,7 +31,8 @@ halfway, someone who is not allowed. This list becomes your tests and the Blast 
 1. `python3 scripts/pr-gate/pr_gate.py run-check`
 2. Start two fresh agents **at the same time**. They must not be you, and they get no hint of what you expect:
    - **Verify:** "You did not build this. Follow `.claude/skills/@@VERIFY@@/SKILL.md` for the change
-     `<base>...HEAD`. The request was: `<request, word for word>`. Edit nothing in the repo."
+     `<base>...HEAD`. The request was: `<request, word for word>`. If the product has accounts, use the one with the
+     fewest rights that can do the flow, and name it. Edit nothing in the repo."
    - **Review:** "You did not build this. Follow `REVIEW.md` for `git diff <base>...HEAD`. The request was: `<request,
      word for word>`. Edit nothing in the repo. Return each finding and the count of Important ones."
    If you cannot start agents, stop and say so. Checking your own work does not count.

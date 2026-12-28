@@ -33,7 +33,8 @@ KINDS: dict[str, dict] = {
     "web": {"surfaces": ["phone", "desktop"], "screenshots": True,
             "tests": TESTS + ["e2e/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"],
             "tiny": DOCS + IMAGES + ["**/*.css", "messages/*.json", "**/*.woff2"]},
-    "mac-app": {"surfaces": ["app"], "screenshots": True, "tests": SWIFT_TESTS, "tiny": SWIFT_TINY},
+    "mac-app": {"surfaces": ["app"], "screenshots": True,          # may have a web part, as Tauri and Electron apps do
+                "tests": SWIFT_TESTS + ["**/__tests__/**", "**/*.test.*", "**/*.spec.*"], "tiny": SWIFT_TINY + ["**/*.css"]},
     "ios-app": {"surfaces": ["iphone"], "screenshots": True, "tests": SWIFT_TESTS, "tiny": SWIFT_TINY},
     "python": {"surfaces": ["run"], "screenshots": False, "tests": TESTS, "tiny": DOCS + IMAGES},
     "newsletter": {"surfaces": ["email"], "screenshots": True, "tests": TESTS + ["**/*.test.*", "**/*.spec.*"],

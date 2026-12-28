@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shlex
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -388,6 +391,50 @@ def _apply(root: Path, writes: dict[str, str], deletes: list[str]) -> None:
             folder = folder.parent
 
 
+# --- names that differ only in case -------------------------------------------------------------------------------
+
+def _other_case(root: Path, rel: str) -> bool:
+    """On a disk that ignores case, this path lands in a folder or file that is spelled differently."""
+    folder = root
+    for part in PurePosixPath(rel).parts:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return False
+        if part not in names:
+            return (folder / part).exists()
+        folder /= part
+    return False
+
+
+def case_clash(root: Path, paths) -> str | None:
+    """Git records the spelling that is on disk (`Scripts/pr-gate`), but GitHub and the gate look for the exact path."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, errors="surrogateescape").stdout
+    tracked = set(git("ls-files", "-z").split("\0"))
+    # With this setting git follows the spelling it already has for a folder, whatever the disk says now.
+    follows = git("config", "--type=bool", "core.ignorecase").strip() == "true"
+    files, folders = {}, {}
+    for t in tracked if follows else ():
+        files.setdefault(t.lower(), set()).add(t)
+        for parent in PurePosixPath(t).parents:
+            folders.setdefault(str(parent).lower(), set()).add(str(parent))
+
+    def clashes(rel: str) -> bool:
+        if files.get(rel.lower(), set()) - {rel}:
+            return True
+        return rel not in tracked and (_other_case(root, rel) or any(
+            folders.get(str(p).lower(), set()) - {str(p)} for p in PurePosixPath(rel).parents))
+    todo = [rel for rel in sorted(paths) if clashes(rel)]
+    if not todo:
+        return None
+    lower = {rel.lower() for rel in todo}
+    wrong = sorted(t for t in tracked - set(todo) if t.lower() in lower)
+    drop = f"git rm -q -f --cached -- {shlex.join(wrong)} && " if wrong else ""
+    return ("this repo spells a folder or file differently (such as `Scripts` for `scripts`), so git would record these paths in a way "
+            f"the gate cannot find. Run this once at the root of the repo, then commit:\n    {drop}git -c core.ignorecase=false update-index --add -- {shlex.join(todo)}")
+
+
 # --- doctor -------------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -445,6 +492,9 @@ def doctor(root: Path) -> list[Finding]:
     if lock is None:
         return [Finding("error", LOCK_REL, "the SDLC template is not installed; run `psf template init`")]
     out, adapter = [], None
+    clash = case_clash(root, lock["files"])
+    if clash:
+        out.append(Finding("error", "scripts/pr-gate/pr_gate.py" if "scripts/pr-gate/pr_gate.py" in clash else LOCK_REL, clash))
     if unread_rules(root):
         out.append(Finding("error", "AGENTS.md", unread_rules(root)))
     try:
