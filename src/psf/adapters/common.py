@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -58,6 +59,34 @@ def last_json(text: str):
                 return json.loads(line)
             except ValueError:
                 continue
+    return None
+
+
+_DECISIONS = {**dict.fromkeys(("approve", "approved", "accept", "accepted"), "approve"),
+              **dict.fromkeys(("revise", "reject", "rejected", "request_changes", "changes_requested", "block"), "revise")}
+
+
+def decision_word(value):
+    """`approve`, `revise`, or None when it is neither."""
+    return _DECISIONS.get(re.sub(r"[\s-]+", "_", value.strip().lower())) if isinstance(value, str) else None
+
+
+def review_decision(text: str):
+    """The JSON decision that ends the answer, on one line or many; None when the answer does not end with one. Prose is
+    not read. An approval after another "decision" is None too: it may be an example of the answer after a fix."""
+    text = text.rstrip(" \t\r\n`*.")
+    tail = text[-20_000:]       # bounded: each try reads on from its brace
+    for start in re.finditer("{", tail):        # the outermost object first
+        try:
+            data, end = json.JSONDecoder(strict=False).raw_decode(tail, start.start())
+        except (ValueError, RecursionError):
+            continue
+        if end == len(tail):
+            decision = decision_word(data.get("decision"))
+            before = text[:len(text) - end + start.start()]
+            if not decision or decision == "approve" and re.search(r"""["']decision["']\s*:""", before, re.I):
+                return None
+            return {**data, "decision": decision}
     return None
 
 
@@ -211,7 +240,10 @@ def handle(task: dict, harness: str, *, model: str | None = None, timeout: int =
         passed = bool((data or {}).get("passed"))
         emit(passed, {"passed": passed, "findings": (data or {}).get("findings", [])}, out[-200:])
     if role == "review":
-        emit(True, data or {"decision": "approve"}, out[-200:])
+        data = review_decision(out)
+        if not data:
+            emit(False, {}, f"no clear decision in the review: {out[-200:]}")
+        emit(True, data, out[-200:])
     emit(False, {}, f"unknown role {role}")
 
 

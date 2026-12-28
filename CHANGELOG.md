@@ -2,6 +2,17 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.8 — 2026-12-28
+
+### Fixed
+- A review that does not end with a decision is no longer an approval: the run ends BLOCKED and shows the end of the answer. After `psf unblock`,
+  `psf resume` asks for the review again. Before, "this is wrong, do not merge" in plain words was recorded as an approval.
+- The decision is the JSON object at the end of the answer, on one line or many. Before, a `revise` over several lines counted as an approval. An
+  approval after another `"decision"` is unclear, because it may be an example of the answer after a fix. psf does not read the prose: an answer that
+  objects in words but ends with an approval is still an approval.
+- A review by your own `--command`: `approve`, `approved`, `accept` and `accepted` approve; `revise`, `reject`, `rejected`, `request changes`,
+  `changes requested` and `block` do not; any other decision, or none, ends BLOCKED.
+
 ## 0.4.7 — 2026-12-28
 
 ### Fixed
@@ -14,7 +25,7 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Added
 - `psf resume --harness claude|opencode|codex [--model M] [--permissions P]` goes on with another agent. The output names the agent and its permissions.
-  Permissions that psf does not know are `workspace` unless you give `--permissions`, whatever the factory file or `PSF_PERMISSIONS` says.
+  With `--harness`, permissions that psf does not know are `workspace` unless you give `--permissions`, whatever the factory file or `PSF_PERMISSIONS` says.
   Two agents at once (`--harness` with `--command`, for example) are refused.
 
 ## 0.4.6 — 2026-12-28
