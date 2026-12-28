@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .adapter import ADAPTER_REL, Adapter, load_adapter
+from .adapter import ADAPTER_REL, DEFAULT_REMOTE, Adapter, load_adapter
 from .upgrade import _merge
 
 LOCK_REL = "sdlc.lock.json"
@@ -79,9 +79,13 @@ def _verify_skill(a: Adapter) -> str:
 def render(a: Adapter) -> list[Item]:
     """Every file the template puts in this repo, with its owner."""
     sdlc = _template("sdlc-block.md")
+    # With more than one remote, `gh` may pick the wrong repo, so the commands name it.
+    repo = "" if a.remote == DEFAULT_REMOTE else " --repo <owner/name>"
     checks = [f"`{c}`" for c in a.check] or [f"CI check `{c}` on the head commit" for c in a.ci_checks]
     for key, value in {
         "@@KIND@@": a.kind,
+        "@@REMOTE@@": a.remote,
+        "@@REPO@@": repo,
         "@@VERIFY@@": f"verify-{a.project}",
         "@@CHECK@@": ", then ".join(checks),
         "@@SURFACES@@": ", ".join(a.surfaces),
@@ -94,7 +98,7 @@ def render(a: Adapter) -> list[Item]:
         Item("scripts/pr-gate/pr_gate.py", VENDORED, _template("pr_gate.py")),
         Item("scripts/pr-gate/release.py", VENDORED, _template("release.py")),
         Item(".claude/skills/ship-change/SKILL.md", VENDORED,
-             _template("ship-skill.md").replace("@@VERIFY@@", f"verify-{a.project}")),
+             _template("ship-skill.md").replace("@@VERIFY@@", f"verify-{a.project}").replace("@@REPO@@", repo)),
         Item(f".claude/skills/verify-{a.project}/SKILL.md", SEEDED, _verify_skill(a)),
         Item("scripts/pr-gate/config.json", VENDORED, json.dumps(a.gate_config(), indent=2) + "\n"),
         Item(".github/PULL_REQUEST_TEMPLATE.md", MANAGED, _template("PULL_REQUEST_TEMPLATE.md")),

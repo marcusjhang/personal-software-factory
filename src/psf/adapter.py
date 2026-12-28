@@ -17,6 +17,7 @@ ADAPTER_REL = "sdlc.yml"
 ADAPTER_SCHEMA = "psf.adapter/v1"
 CHANNELS = ("patch", "minor", "pin")
 RUNNERS = ("local", "actions")
+DEFAULT_REMOTE = "origin"
 PATH_GROUPS = ("tests", "tiny", "docs", "protected")
 
 # Paths a tiny PR may never touch, whatever the project is.
@@ -56,6 +57,7 @@ class Adapter:
     ci_checks: list[str] = field(default_factory=list)
     channel: str = "patch"
     runner: str = "local"
+    remote: str = DEFAULT_REMOTE
     surfaces: list[str] = field(default_factory=list)
     screenshots: bool = False
     paths: dict[str, list[str]] = field(default_factory=dict)
@@ -66,6 +68,7 @@ class Adapter:
         return {"check": self.check, "ci_checks": self.ci_checks,
                 "verify": {"surfaces": self.surfaces, "screenshots": self.screenshots},
                 **{group: self.paths[group] for group in PATH_GROUPS},
+                **({"remote": self.remote} if self.remote != DEFAULT_REMOTE else {}),
                 "adapter_sha256": self.source_sha256}
 
 
@@ -97,12 +100,15 @@ def parse_adapter(text: str) -> Adapter:
         raise AdapterError(f"not valid YAML: {str(e).splitlines()[0]}") from None
     if not isinstance(raw, dict):
         raise AdapterError("must be a mapping")
-    _only(raw, ("schema", "project", "kind", "check", "ci_checks", "channel", "runner", "verify", "paths"), ADAPTER_REL)
+    _only(raw, ("schema", "project", "kind", "check", "ci_checks", "channel", "runner", "remote", "verify", "paths"), ADAPTER_REL)
     if raw.get("schema") != ADAPTER_SCHEMA:
         raise AdapterError(f"schema must be {ADAPTER_SCHEMA} (got {raw.get('schema')!r})")
     project = raw.get("project")
     if not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", project):
         raise AdapterError("project must be a short lowercase name (letters, digits, hyphens)")
+    remote = raw.get("remote", DEFAULT_REMOTE)
+    if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9]+([._-][A-Za-z0-9]+)*", remote):   # it goes into shell commands
+        raise AdapterError("remote must be the name of a git remote (letters, digits, and single . _ - between them)")
     kind = _choice(raw, "kind", KINDS)
     defaults = KINDS[kind]
     verify, paths = raw.get("verify") or {}, raw.get("paths") or {}
@@ -121,6 +127,7 @@ def parse_adapter(text: str) -> Adapter:
         project=project, kind=kind, check=_strings(raw.get("check"), "check"),
         ci_checks=_strings(raw.get("ci_checks"), "ci_checks"),
         channel=_choice(raw, "channel", CHANNELS, "patch"), runner=_choice(raw, "runner", RUNNERS, "local"),
+        remote=remote,
         surfaces=surfaces, screenshots=screenshots, source_sha256=hashlib.sha256(text.encode()).hexdigest(),
         paths={g: list(dict.fromkeys(base[g] + _strings(paths.get(g), f"paths.{g}"))) for g in PATH_GROUPS})
     if not adapter.check and not adapter.ci_checks:
@@ -148,6 +155,7 @@ channel: patch        # which template upgrades to propose: patch | minor | pin
 runner: {runner}         # local = the gate runs on your machine; actions = also on every push (uses Actions minutes)
 check:                # the full project check, in order
 {commands}
+# remote: origin      # the git remote whose repo gets the pull requests, when it is not origin
 # ci_checks: [ci]     # require these CI checks on the head commit instead of a local `check` receipt
 # verify: {{surfaces: [phone, desktop], screenshots: true}}
 # paths: {{tests: [], tiny: [], docs: [], protected: []}}   # globs added to the defaults for this kind

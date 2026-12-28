@@ -2,6 +2,19 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.12 — 2026-12-28
+
+### Added
+- `remote` in `sdlc.yml` (template 0.2.7), for a repo whose pull requests go to a git remote that is not called `origin`. The steps in `docs/SDLC.md` use
+  it and say to pass `--repo`, and the hook compares a docs change with it. Without the setting nothing changes.
+
+### Fixed
+- `publish` no longer leaves an old green `pr-gate` status when it cannot read or post the results: the status becomes `error`. Run from a checkout
+  that is not at the PR's head, it leaves the status alone.
+- A PR that changes only docs no longer stops with an error when its base branch moves while it is judged.
+- The hook also stops `"gh" pr create`, with quotes around `gh`.
+- The steps for a PR that is behind say to merge `origin/<base>`. After a fetch your local copy of the base is still old.
+
 ## 0.4.11 — 2026-12-28
 
 ### Fixed
@@ -9,7 +22,7 @@ What changed in psf and why. Newest first. Consumer projects get template change
   two together could break the default branch although nothing conflicted. Merge the base into the branch and redo the checks; a PR that changes only docs, and no
   protected path, may be behind.
   The `pr-gate` status on GitHub does not change by itself when the base moves: the last judgement before the merge (`docs/SDLC.md`, step 7) finds it.
-  The PR that installs this template is still judged by the gate on your default branch, so by the old rule.
+  The PR that upgrades to this template is still judged by the gate on your default branch, so by the old rule.
 
 ## 0.4.10 — 2026-12-28
 
