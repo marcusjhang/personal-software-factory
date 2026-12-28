@@ -8,6 +8,7 @@ guard, then appends an event. An illegal transition or failed guard raises
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -56,7 +57,28 @@ class WorkItem:
     verification: dict[str, Any] | None = None
     review: dict[str, Any] | None = None
     blocked_from: str | None = None
+    blocked_reason: str = ""        # as the ledger has it; why_blocked() puts it in words
     transitions: list[str] = field(default_factory=list)
+
+    def why_blocked(self) -> str:
+        """Why the item is BLOCKED, in words; empty when it is not."""
+        reason = self.blocked_reason
+        if self.state != "BLOCKED":
+            return ""
+        found = [str(f) for f in (self.verification or {}).get("findings") or []]
+        found = [f for f in found if f.strip() and not f.lower().startswith(("advisory", "supervisor: "))]
+        found.sort(key=lambda f: not re.match(r"the \w+ agent failed: ", f))        # a crash is what ended it; the rest is older
+        if reason == "retry budget exhausted":
+            return "no attempts left; " + ("; ".join(found) or "the verification failed without a reason")
+        if reason == "review":
+            return f"no attempts left; the review asked for changes: {(self.review or {}).get('notes') or 'no notes'}"
+        if reason == "budget:max_minutes":
+            return "the run took longer than max_minutes; raise it in factory/factory.yml to go on"
+        if reason.startswith("supervisor:"):
+            return "; ".join(["the supervisor stopped the run: " + reason.removeprefix("supervisor:").strip(), *found])
+        if reason.startswith("handoff:commit_failed:"):
+            return "handoff commit failed: " + reason.removeprefix("handoff:commit_failed:").strip()
+        return reason or "no reason was recorded"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,7 +87,7 @@ class WorkItem:
             "artifact_digest": self.artifact_digest, "attempts": self.attempts,
             "max_attempts": self.max_attempts,
             "verification": self.verification, "review": self.review,
-            "transitions": self.transitions,
+            "blocked_reason": self.why_blocked(), "transitions": self.transitions,
         }
 
 
@@ -115,9 +137,9 @@ class Workflow:
                 work.state = p["to"]
                 work.transitions.append(f"{p['from']}->{p['to']}")
                 if p["to"] == "BLOCKED":
-                    work.blocked_from = p["from"]
+                    work.blocked_from, work.blocked_reason = p["from"], str(p.get("reason") or "")
                 elif p["from"] == "BLOCKED":
-                    work.blocked_from = None
+                    work.blocked_from, work.blocked_reason = None, ""
         if work is None:
             raise GateError(f"malformed event stream for {work_id}")
         return work

@@ -33,7 +33,7 @@ one off:
 ## Inspecting state
 
 ```bash
-psf status                      # work items and their states
+psf status                      # work items, their states, and why one is BLOCKED
 psf status <work-id> --json     # one item, with spec/verification/review
 psf log <work-id>               # the event ledger for that item
 psf metrics                     # outcome signals

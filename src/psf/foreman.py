@@ -308,8 +308,6 @@ class Foreman:
                     decision = "approve"
                 self._hold(work.id)
                 work = self.wf.record_review(work, decision, notes=notes, actor="review")
-                if work.state == "BLOCKED":
-                    findings += [f"no attempts left; {r}" for r in review_request(work)]
                 if work.state != "BUILD":
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()
@@ -389,7 +387,7 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
     if findings is not None:
         findings.append(msg)
     return wf.transition(work, "BLOCKED", actor="foreman",
-                         reason=f"handoff:commit_failed: {detail}"[:500])
+                         reason=f"handoff:commit_failed: worktree kept at {ws.path}: {detail}"[:8000])
 
 
 def active_seconds(log, work_id: str) -> float:
