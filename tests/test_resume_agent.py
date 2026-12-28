@@ -132,3 +132,50 @@ def test_a_finished_item_is_not_asked_for_its_agent(repo, capsys):
     wid = json.loads(capsys.readouterr().out)[-1]["id"]
     assert main(["resume", wid]) == 2
     assert "not resumable" in capsys.readouterr().err
+
+
+def test_a_run_with_its_own_command_is_not_given_to_another_own_command(repo, capsys):
+    a, b = (f"{sys.executable} {flag} -m psf.adapters.claude" for flag in ("-B", "-BB"))
+    wid = blocked(capsys, "--runner", "subprocess", "--command", a)
+    before = len(calls(repo))
+    pin(b)
+    assert main(["resume", wid]) == 2 and len(calls(repo)) == before
+    pin(a)                                                  # the command of the run is the factory's: nothing to ask
+    assert main(["resume", wid]) == 3 and calls(repo)[-1] == "claude review"
+    assert a not in "".join(json.dumps(e.payload) for e in EventLog(".psf/factory.db"))
+
+
+def pin(command):
+    import yaml
+    from psf.cli import factory_file
+    f = factory_file("factory")
+    raw = yaml.safe_load(f.read_text())
+    raw.update(runner="subprocess", runnerOptions={"command": command.split()})
+    f.write_text(yaml.safe_dump(raw))
+
+
+def test_a_mock_run_is_not_given_to_a_real_agent(repo, capsys, monkeypatch):
+    from psf.agents import AgentResult, MockRunner
+    real = MockRunner.run
+    monkeypatch.setattr(MockRunner, "run", lambda self, t: AgentResult(False, {}, "down") if t.role == "review" else real(self, t))
+    wid = blocked(capsys, "--runner", "mock")
+    main(["harness", "claude"])
+    monkeypatch.setattr(MockRunner, "run", real)
+    assert main(["resume", wid]) == 0
+    assert "agent: mock" in capsys.readouterr().out and not (repo / "calls").exists()
+
+
+def test_another_harness_keeps_the_permissions_of_the_run(repo, capsys):
+    wid = blocked(capsys, "--harness", "claude", "--permissions", "safe")
+    main(["resume", wid, "--harness", "codex"])
+    last = [e.payload for e in EventLog(".psf/factory.db") if e.type == "AgentChosen"][-1]
+    assert last["adapter"] == ["-m", "psf.adapters.codex", "--permissions", "safe"]
+
+
+def test_an_older_run_is_not_given_to_a_pinned_harness(repo, capsys, monkeypatch):
+    append = EventLog.append
+    monkeypatch.setattr(EventLog, "append", lambda self, type_, *a, **k: None if type_ == "AgentChosen" else append(self, type_, *a, **k))
+    wid = blocked(capsys, "--harness", "claude")
+    main(["harness", "codex"])
+    before = len(calls(repo))
+    assert main(["resume", wid]) == 2 and len(calls(repo)) == before

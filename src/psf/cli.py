@@ -520,7 +520,7 @@ def cmd_handoff(args) -> int:
 
 def cmd_resume(args) -> int:
     """Resume an interrupted item (READY/BUILD/VERIFY/REVIEW) with its approved spec."""
-    from .agents import agent_name
+    from .agents import agent_name, agent_record
     from .durability import Durability, Fenced
     from .foreman import RESUMABLE
 
@@ -528,23 +528,25 @@ def cmd_resume(args) -> int:
     if (args.model or args.permissions) and not args.harness:
         print("--model and --permissions need --harness", file=sys.stderr)
         return 2
+    used = next((e.payload for e in reversed(log.for_work(args.work_id)) if e.type == "AgentChosen"), {})
+    adapter = used.get("adapter") or []
     if args.runner or args.command or args.harness:
         factory.runner = args.runner or "subprocess"
         if args.command:
             import shlex
             factory.runner_options["command"] = shlex.split(args.command)
+        if "--permissions" in adapter:
+            factory.runner_options["permissions"] = adapter[adapter.index("--permissions") + 1]
         _use_harness(factory, args)
-    else:
-        # The agent of the run, not the factory default: the mock would approve whatever it is given.
-        used = next((e.payload for e in reversed(log.for_work(args.work_id)) if e.type == "AgentChosen"), {})
-        if used.get("adapter"):
-            factory.runner = "subprocess"
-            factory.runner_options["command"] = [sys.executable, *used["adapter"]]
-        elif wf.fold(args.work_id).state in RESUMABLE and (
-                agent_name(factory) != "own command" if used.get("runner", "mock") != "mock" else factory.runner == "mock" and not used):
-            print(f"{args.work_id}: psf does not know which agent this run used. Name it: "
-                  f"`psf resume {args.work_id} --harness claude|opencode|codex`, or `--command \"...\"` for your own", file=sys.stderr)
-            return 2
+    elif adapter:       # the agent of the run, not the factory default
+        factory.runner = "subprocess"
+        factory.runner_options["command"] = [sys.executable, *adapter]
+    elif used.get("runner") == "mock":
+        factory.runner = "mock"
+    elif used != agent_record(factory) and wf.fold(args.work_id).state in RESUMABLE:
+        print(f"{args.work_id}: psf cannot tell which agent this run used. Name it: "
+              f"`psf resume {args.work_id} --harness claude|opencode|codex`, or `--command \"...\"` for your own", file=sys.stderr)
+        return 2
     repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),

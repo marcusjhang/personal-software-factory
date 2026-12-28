@@ -7,7 +7,8 @@ What changed in psf and why. Newest first. Consumer projects get template change
 ### Fixed
 - `psf resume` goes on with the agent of the run. Before, it forgot `--harness` and used the factory default. When that was the built-in mock, which
   approves whatever it is given, a change could end DONE without a real build check or review.
-- If psf does not know the agent (a run from before this version, or one with your own `--command`), it says so and asks for it instead of using the mock.
+- If psf cannot tell the agent (a run from before this version, or one with your own `--command` that the factory file does not have), it asks for it.
+  Of your own command the ledger keeps only a digest.
 
 ### Added
 - `psf resume --harness claude|opencode|codex [--model M] [--permissions P]` goes on with another agent. The output names the agent.

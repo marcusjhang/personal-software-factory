@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agents import AgentResult, AgentTask, Runner, agent_name, build_runner
+from .agents import AgentResult, AgentTask, Runner, agent_record, build_runner
 from .durability import Fenced, owner_alive, owner_name
 from .classifier import Classifier, build_classifier
 from .schema import Factory
@@ -89,12 +89,8 @@ class Foreman:
         self._lease = (owner, epoch)
 
     def _log_agent(self, work_id: str) -> None:
-        """Which agent does this run, so that `psf resume` goes on with the same one. A command of the user's own is
-        not kept: it may hold a secret."""
-        chosen = {"runner": self.factory.runner}
-        if agent_name(self.factory) not in ("mock", "own command"):
-            chosen["adapter"] = list(self.factory.runner_options["command"][1:])
-        self.wf.log.append("AgentChosen", chosen, actor="foreman", work_id=work_id)
+        """Which agent does this run, so that `psf resume` goes on with the same one."""
+        self.wf.log.append("AgentChosen", agent_record(self.factory), actor="foreman", work_id=work_id)
 
     def _hold(self, work_id: str) -> None:
         """Renew the lease before a write; a worker that lost it is fenced off."""

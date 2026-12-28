@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from .canonical import digest_bytes
+from .canonical import digest, digest_bytes
 
 
 @dataclass
@@ -148,6 +148,16 @@ def agent_name(factory: Any) -> str:
     if len(cmd) > 2 and cmd[1] == "-m" and str(cmd[2]).startswith("psf.adapters."):
         return str(cmd[2]).removeprefix("psf.adapters.")
     return "own command"
+
+
+def agent_record(factory: Any) -> dict[str, Any]:
+    """What the ledger keeps about the agent. Of a command of the user's own only a digest: it may hold a secret."""
+    if factory.runner == "mock":
+        return {"runner": "mock"}
+    cmd = [str(c) for c in factory.runner_options.get("command") or []]
+    if agent_name(factory) != "own command":
+        return {"runner": "subprocess", "adapter": cmd[1:]}
+    return {"runner": "subprocess", "command_digest": digest(cmd)}
 
 
 def build_runner(factory: Any) -> Runner:
