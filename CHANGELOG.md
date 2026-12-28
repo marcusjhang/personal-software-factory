@@ -19,6 +19,7 @@ What changed in psf and why. Newest first. Consumer projects get template change
   When git refuses the worktree later or takes too long, the message has the reason and the command to go on, and no half checkout stays behind.
 - psf never goes on, commits or pushes in a worktree folder that has no `.git` of its own, as a killed git can leave one. git there would work on your own checkout.
   It also refuses a worktree that git has not finished making, says how to go on in both cases, and leaves the item as it is.
+  A clean-up that is stopped too, by a second Ctrl-C, leaves no half worktree that a resume would use, and `resume` clears what is left of it.
 - `psf run`, `resume` and `handoff` ignore `GIT_DIR` and the like, which git sets for a hook and for an alias in a linked worktree. Before, `--commit` then
   committed the work to your own branch.
 - `psf resume` keeps `--git` and `--commit` of the run, whatever step it stopped at, for a run started with psf 0.4.13 or later. Before, a run that stopped before its worktree existed could go on

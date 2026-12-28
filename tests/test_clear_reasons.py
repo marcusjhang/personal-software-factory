@@ -279,10 +279,73 @@ def test_a_worktree_that_git_did_not_finish_is_not_used(busy, capsys, command):
     err = capsys.readouterr().err
     assert "git is still making the worktree" in err and state(busy, work_id) == before
     assert git("log", "--format=%s", "-1", f"psf/{work_id}").strip() == "readme"
-    if command == "resume":
-        subprocess.run(shlex.split(err.split("remove it with `")[1].split("`")[0]), check=True)
-        assert main(["resume", work_id]) == 0
-        assert "README.txt" in git("ls-tree", "--name-only", f"psf/{work_id}")
+    (half / "work.txt").write_text("finished work")
+    moved = busy.parent / f"unfinished-{command}"
+    half.rename(moved)
+    if command == "handoff":
+        subprocess.run(shlex.split(err.split("make the worktree again with `")[1].split("`")[0]), check=True)
+        (half / "work.txt").write_text((moved / "work.txt").read_text())
+    assert main([command, work_id]) == 0
+    files = git("ls-tree", "--name-only", f"psf/{work_id}")
+    assert "README.txt" in files and ("work.txt" in files) == (command == "handoff")
+
+
+@pytest.mark.parametrize("dotgit", [True, False])
+def test_the_advice_works_when_the_mark_of_git_is_still_there(busy, capsys, dotgit):
+    """A stopped clean-up can leave a folder without .git, or no folder, and git's mark."""
+    work_id, half = stopped_before_its_worktree(busy, capsys)
+    git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(half))
+    (busy / ".git/worktrees" / work_id / "locked").write_text("initializing")
+    if not dotgit:
+        (half / ".git").unlink()
+    assert main(["resume", work_id]) == 2 and "move it away, and run this again" in capsys.readouterr().err
+    half.rename(busy.parent / f"marked-{dotgit}")
+    assert main(["resume", work_id]) == 0
+    assert "README.txt" in git("ls-tree", "--name-only", f"psf/{work_id}")
+
+
+@pytest.mark.parametrize("at", ["rename", "git", "rmtree"])
+def test_a_second_ctrl_c_in_the_clean_up_deletes_nothing_on_the_branch(busy, capsys, monkeypatch, at):
+    """Stopped at any step, the resume makes a whole worktree or says why not; it never commits missing files as deleted."""
+    hook = busy / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\nsleep 5\n")       # git has taken its mark away by now
+    hook.chmod(0o755)
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 1)
+    real_run = subprocess.run
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    def delete_half(path, **kwargs):
+        if path.exists():
+            (path / "README.txt").unlink()
+            stop()
+
+    def run_or_stop(cmd, *args, **kwargs):
+        return stop() if cmd[:3] == ["git", "worktree", "remove"] else real_run(cmd, *args, **kwargs)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        if at == "rename":
+            m.setattr("pathlib.Path.rename", stop)
+        elif at == "git":
+            m.setattr(subprocess, "run", run_or_stop)
+        else:
+            m.setattr("psf.workspace.shutil.rmtree", delete_half)
+        main(["run", "x", "--no-ask", "--commit", "--runner", "mock"])
+    hook.unlink()
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 60)
+    work_id = EventLog(busy / ".psf/factory.db").last().work_id
+    assert main(["resume", work_id]) == 0
+    assert "README.txt" in git("ls-tree", "--name-only", f"psf/{work_id}")
+    assert not list((busy / ".psf/worktrees").glob(".*"))
+
+
+def test_a_lock_of_a_person_on_a_missing_worktree_stays(busy, capsys):
+    work_id, path = stopped_before_its_worktree(busy, capsys)
+    git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(path))
+    git("worktree", "lock", "--reason", "on a stick", str(path))
+    path.rename(busy.parent / "stick")
+    assert main(["resume", work_id]) == 2 and "locked" in capsys.readouterr().err
+    assert "locked on a stick" in git("worktree", "list", "--porcelain")
 
 
 def test_a_lock_that_a_person_put_on_the_worktree_is_no_obstacle(busy, capsys):

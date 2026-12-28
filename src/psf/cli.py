@@ -403,7 +403,7 @@ def _supervisor(factory):
 def _git_error(e: subprocess.SubprocessError) -> str:
     said = getattr(e, "stderr", None) or ""
     if isinstance(e, subprocess.TimeoutExpired):        # its stderr is bytes, and half a story
-        said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds"
+        said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds; a hook or a filter of the repo may be slow"
     return "git failed: " + _printable((said or str(e))[-300:])
 
 
