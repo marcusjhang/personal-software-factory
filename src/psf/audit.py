@@ -93,14 +93,14 @@ def audit_orphans(log: EventLog, wf: Workflow, durability_path: Path) -> Check:
     """Mid-delivery items whose lease is gone, expired, or held by a dead process:
     a run died. They can be resumed."""
     from .durability import LEGACY_OWNER_GRACE, Durability, owner_alive
-    from .foreman import RESUMABLE
+    from .foreman import resumable
 
     orphans = []
     dur = Durability(durability_path) if durability_path.exists() else None
     try:
         for wid in log.work_ids():
             w = wf.fold(wid)
-            if w.state not in RESUMABLE:
+            if not resumable(w):
                 continue
             held = dur.lease(wid) if dur else None
             alive = owner_alive(held["owner"]) if held else None

@@ -58,6 +58,7 @@ class WorkItem:
     review: dict[str, Any] | None = None
     blocked_from: str | None = None
     blocked_reason: str = ""        # as the ledger has it; why_blocked() puts it in words
+    options: dict[str, Any] | None = None        # what the run was started with; None from psf before 0.4.13
     transitions: list[str] = field(default_factory=list)
 
     def why_blocked(self) -> str:
@@ -66,8 +67,9 @@ class WorkItem:
         if self.state != "BLOCKED":
             return ""
         found = [str(f) for f in (self.verification or {}).get("findings") or []]
-        found = [f for f in found if f.strip() and not f.lower().startswith(("advisory", "supervisor: "))]
-        found.sort(key=lambda f: not re.match(r"the \w+ agent failed: ", f))        # a crash is what ended it; the rest is older
+        found = [f for f in found if f.strip() and not f.lower().startswith(("advisory", "supervisor: steer ("))]
+        # A crashed build is what ended it, as it is only there when it was last; then other crashes; the rest is older.
+        found.sort(key=lambda f: 0 if f.startswith("the implement agent failed: ") else 1 if re.match(r"the \w+ agent failed: ", f) else 2)
         if reason == "retry budget exhausted":
             return "no attempts left; " + ("; ".join(found) or "the verification failed without a reason")
         if reason == "review":
@@ -126,6 +128,8 @@ class Workflow:
             elif e.type == "ApprovalRecorded":
                 work.approval_digest = p["subject_digest"]
                 work.approval_actor = p["approver"]
+            elif e.type == "RunOptions":
+                work.options = p
             elif e.type == "BuildCompleted":
                 work.artifact_digest = p["artifact_digest"]
                 work.attempts += 1
