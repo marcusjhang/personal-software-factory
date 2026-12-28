@@ -125,10 +125,12 @@ class SubprocessRunner:
         except OSError as e:  # noqa: BLE001 - never abort the loop on a runner failure
             return AgentResult(False, {}, summary=f"harness failed to start: {e}")
         if proc.returncode != 0:
-            return AgentResult(False, {"returncode": proc.returncode}, summary=proc.stderr.strip()[:2000])
+            return AgentResult(False, {"returncode": proc.returncode}, summary=proc.stderr.strip()[-2000:] or f"exit code {proc.returncode}, no message")
         try:
             data = json.loads(proc.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("output") or {}, dict):
             return AgentResult(False, {"raw": proc.stdout[:2000]}, summary="unparseable agent output")
         return AgentResult(
             ok=bool(data.get("ok", False)),

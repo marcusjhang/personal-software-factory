@@ -70,10 +70,13 @@ def audit_ledger(log: EventLog, wf: Workflow) -> list[Check]:
     illegal, unapproved = [], []
     for wid in ids:
         w = wf.fold(wid)
+        blocked_from = None
         for t in w.transitions:
             a, b = t.split("->")
-            if not _legal(a, b) and b != w.blocked_from:
+            if not (_legal(a, b) or (a == "BLOCKED" and b == blocked_from)):      # unblocking goes back to where it was
                 illegal.append(f"{wid}:{t}")
+            if b == "BLOCKED":
+                blocked_from = a
         if w.state in ("READY", "BUILD", "VERIFY", "REVIEW", "HANDOFF", "DONE"):
             if not (w.spec_digest and w.approval_digest == w.spec_digest):
                 unapproved.append(f"{wid}:{w.state}")

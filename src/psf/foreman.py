@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agents import AgentTask, Runner, build_runner
+from .agents import AgentResult, AgentTask, Runner, build_runner
 from .durability import Fenced, owner_alive, owner_name
 from .classifier import Classifier, build_classifier
 from .schema import Factory
@@ -32,6 +32,11 @@ class RunResult:
     diff: str = ""
     verify_passed: bool = False
     findings: list[str] | None = None
+
+
+def agent_failure(role: str, result: AgentResult) -> str:
+    said = " ".join(str(result.summary or "no reason given").split())
+    return f"the {role} agent failed: {said if len(said) <= 300 else '...' + said[-300:]}"        # an error names its cause last
 
 
 class Foreman:
@@ -113,6 +118,10 @@ class Foreman:
 
         work = self.wf.transition(work, "SPEC", actor="foreman")
         spec_res = self.runner.run(AgentTask("spec", goal, context={"prompt": self._role_prompt("spec")}))
+        if not spec_res.ok:
+            reason = agent_failure("spec", spec_res)
+            work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=reason)
+            return RunResult(work, findings=[reason])
         spec = spec_res.output or {"title": goal}
         work = self.wf.record_spec(work, spec, actor="spec")
 
@@ -129,6 +138,10 @@ class Foreman:
         ws = Workspace.create(work.id, repo=repo, use_git=use_git, seed_from=seed)
         work = self.wf.transition(work, "BUILD", actor="foreman")
         return self._deliver(work, goal, ws, use_git=use_git, finish=finish, commit=commit)
+
+    def _last_build_failed(self, work_id: str) -> bool:
+        builds = [e for e in self.wf.log.for_work(work_id) if e.type == "BuildCompleted"]
+        return bool(builds) and builds[-1].payload.get("ok") is False
 
     def resume(self, work_id: str, *, repo: str | Path | None = None, use_git: bool = False,
                finish: bool = True, commit: bool = False) -> RunResult:
@@ -155,17 +168,18 @@ class Foreman:
                                actor="foreman", work_id=work_id)
             if work.state == "READY":
                 work = self.wf.transition(work, "BUILD", actor="foreman", reason="resume")
-            elif work.state in ("VERIFY", "REVIEW") and not have_wt:
-                # The built artifact lived in a workspace that is gone: rebuild it,
-                # but only within the retry budget.
+            elif work.state in ("VERIFY", "REVIEW") and (not have_wt or self._last_build_failed(work_id)):
+                # The built artifact lived in a workspace that is gone, or the build never
+                # finished: rebuild it, but only within the retry budget.
+                why = "the last build failed" if have_wt else "workspace lost"
                 if work.attempts >= work.max_attempts:
                     work = self.wf.transition(work, "BLOCKED", actor="foreman",
-                                              reason="resume: workspace lost and retry budget exhausted")
+                                              reason=f"resume: {why} and retry budget exhausted; start a new run")
                     if not use_git:
                         ws.cleanup()
-                    return RunResult(work, findings=["workspace lost and retry budget exhausted"])
+                    return RunResult(work, findings=[f"{why} and retry budget exhausted; start a new run"])
                 work = self.wf.transition(work, "BUILD", actor="foreman",
-                                          reason="resume: workspace lost; rebuild")
+                                          reason=f"resume: {why}; rebuild")
             findings: list[str] = []
             v = work.verification or {}
             if work.state == "BUILD" and v and not v.get("passed"):
@@ -208,6 +222,11 @@ class Foreman:
                         work = self.wf.record_build(work, build.output.get("artifact_digest", ""),
                                                     summary=build.summary, actor="implement",
                                                     ok=build.ok)
+                        if not build.ok:        # half a build is not worth verifying; keep what the last verifier said
+                            findings = [f for f in findings if not f.startswith("the implement agent failed: ")]
+                            findings.append(agent_failure("implement", build))
+                            work = self.wf.record_verification(work, False, findings=findings, actor="foreman")
+                            continue
                     passed, findings = True, []
                     for _ in range(self.factory.verify_quorum):
                         verify = self.runner.run(AgentTask("verify", goal, workspace=ws.path,
@@ -223,6 +242,9 @@ class Foreman:
                             vpassed = True
                             vfindings.append("advisory: verifier returned fail on advisory-only "
                                              "findings; treated as pass")
+                        if not verify.ok and verify.output.get("passed", True):     # it gave no verdict, or one it takes back
+                            vpassed = False
+                            vfindings.append(agent_failure("verify", verify))
                         passed = passed and vpassed
                         for f in vfindings:
                             if f not in findings:
@@ -251,6 +273,11 @@ class Foreman:
                                                    context={"artifact": work.artifact_digest,
                                                             "spec": work.spec,
                                                             "prompt": self._role_prompt("review")}))
+                if not review.ok:
+                    self._hold(work.id)
+                    findings.append(agent_failure("review", review))
+                    work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=findings[-1])
+                    break
                 decision = review.output.get("decision", "approve")
                 notes = str(review.output.get("notes", "") or "").strip()
                 blocking = bool(review.output.get("blocking", False))
