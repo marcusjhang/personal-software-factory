@@ -6,15 +6,16 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Fixed
 - Ctrl-C in `psf run` and `psf resume` ends with how to go on and exit code 130, not in a traceback.
-- Ctrl-C while git makes the branch of an item no longer leaves git's lock on that branch, which stopped every resume. A long message of git keeps its start.
+- Ctrl-C while git makes the branch of an item no longer leaves git's lock on that branch, which stopped every resume. A long message of git keeps its start and its end.
 - A stopped clean-up leaves no half worktree also when a hook made read-only folders in it.
 - When the post-checkout hook of the repo fails, psf says so, and that a resume goes on without running it again.
 - An agent that deletes the `.git` of its worktree in a `--git` run gets its item BLOCKED with the way to save the work. Before, the run ended DONE and showed your
-  own unfinished changes as its diff.
+  own unfinished changes as its diff. The same holds when it replaces `.git` with a repo of its own; before, `--commit` then committed to that repo.
 - `psf feedback opt-in` and `opt-out` in a subfolder change the factory file of the repo.
 - `psf feedback`, `mode` and `harness` say what is wrong with a factory file that is YAML of another shape, such as `feedback:` with a list. An empty `feedback:`
   or `runnerOptions:` is filled in.
-- `psf cancel` of a BLOCKED item says to run `psf unblock` first.
+- `feedback: off` in the factory file is an error that shows how to write it. Before, it counted as the default, `hint`.
+- `psf cancel` of a BLOCKED item says to run `psf unblock` first, or `psf handoff` when its work is approved and only has to be saved.
 
 ## 0.4.16 — 2026-12-29
 

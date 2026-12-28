@@ -1,6 +1,7 @@
 """Eight small faults: stops with Ctrl-C, failing hooks, a deleted .git, and factory files of another shape."""
 
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,7 +39,7 @@ def test_ctrl_c_says_how_to_go_on(busy, capsys, monkeypatch, flag):  # noqa: F81
         assert main([*RUN, *flag]) == 130
         err = capsys.readouterr().err
         assert " ".join(["to go on: psf resume", last(busy), *flag]) in err
-        assert main(["resume", last(busy)]) == 130 and "Run the same command" in capsys.readouterr().err
+        assert main(["resume", last(busy)]) == 130 and "run the same command again" in capsys.readouterr().err
     assert main(err.split("to go on: psf ")[1].split()) == 0
 
 
@@ -109,6 +110,78 @@ def test_a_failed_checkout_hook_is_named(busy, capsys):  # noqa: F811
     assert main(["resume", last(busy)]) == 0
 
 
+@pytest.mark.parametrize("command", ["run", "resume"])
+def test_ctrl_c_in_the_handoff_commit_leads_to_handoff(busy, capsys, monkeypatch, command):  # noqa: F811
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+    if command == "resume":
+        work_id, _ = stopped_before_its_worktree(busy, capsys)
+    with monkeypatch.context() as m:
+        m.setattr(Workspace, "commit", stop)
+        assert main([*RUN, "--commit"] if command == "run" else ["resume", work_id]) == 130
+    err = capsys.readouterr().err
+    assert f"{last(busy)} is HANDOFF" in err
+    assert main(err.split("to go on: psf ")[1].split()) == 0 and state(busy, last(busy)) == "DONE"
+
+
+def test_ctrl_c_at_the_first_question_is_no_traceback(busy, capsys, monkeypatch):  # noqa: F811
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr("psf.cli.Foreman", stop)
+    assert main(RUN) == 130 and capsys.readouterr().err == "stopped\n"
+
+
+def test_a_stop_in_a_repo_with_reftable(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    if subprocess.run(["git", "init", "-q", "--ref-format=reftable"], capture_output=True).returncode:
+        pytest.skip("this git has no reftable")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    assert main(["init"]) == 0
+    slow = hook(tmp_path, "post-checkout", "sleep 5")
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 1)
+    assert main([*RUN, "--git"]) == 2 and "gave no answer in 1 seconds" in capsys.readouterr().err
+    assert not list((tmp_path / ".psf/worktrees").iterdir())
+    slow.unlink()
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 60)
+    assert main(["resume", last(tmp_path)]) == 0
+
+
+def test_a_long_message_of_a_hook_keeps_its_start_and_its_end(busy, capsys):  # noqa: F811
+    hook(busy, "post-checkout", "echo the cause >&2; for i in $(seq 200); do echo 'line of noise' >&2; done; exit 1")
+    assert main([*RUN, "--commit"]) == 2
+    err = capsys.readouterr().err
+    assert "the cause" in err and "[...]" in err and "will not run again" in err
+
+
+@pytest.mark.parametrize("flag", ["--git", "--commit"])
+def test_an_agent_that_makes_its_own_repo_in_the_worktree(busy, capsys, monkeypatch, flag):  # noqa: F811
+    real = Workspace.create
+
+    def own(*args, **kwargs):
+        ws = real(*args, **kwargs)
+        (ws.path / ".git").unlink()
+        subprocess.run(["git", "init", "-q", str(ws.path)], check=True)
+        (ws.path / "work.txt").write_text("work")
+        return ws
+    with monkeypatch.context() as m:
+        m.setattr(Workspace, "create", own)
+        assert main([*RUN, flag]) == 3
+    err, work_id = capsys.readouterr().err, last(busy)
+    assert "its .git was replaced" in err and state(busy, work_id) == "BLOCKED"
+    path, moved = busy / ".psf/worktrees" / work_id, busy.parent / f"own{flag}"
+    path.rename(moved)
+    subprocess.run(shlex.split(err.split("make the worktree again with `")[1].split("`")[0]), check=True)
+    (path / "work.txt").write_text((moved / "work.txt").read_text())
+    assert main(["handoff", work_id]) == 0 and git("show", f"psf/{work_id}:work.txt") == "work"
+
+
+def test_cancel_of_approved_work_says_handoff(busy, capsys, monkeypatch):  # noqa: F811
+    hook(busy, "pre-commit", "exit 1")
+    assert main([*RUN, "--commit"]) == 3
+    capsys.readouterr()
+    assert main(["cancel", last(busy)]) == 5 and f"psf handoff {last(busy)}" in capsys.readouterr().err
+
+
 def test_an_agent_that_deletes_dot_git_does_not_hand_over_your_changes(busy, capsys, monkeypatch):  # noqa: F811
     real = Workspace.create
 
@@ -122,9 +195,13 @@ def test_an_agent_that_deletes_dot_git_does_not_hand_over_your_changes(busy, cap
     got = capsys.readouterr()
     out = got.out + got.err
     assert state(busy, last(busy)) == "BLOCKED" and "not finished" not in out and "notes.txt" not in out
-    assert "has no .git" in out and "psf handoff" in out
+    assert "has no .git" in out and f"psf handoff {last(busy)}" in out
     path = busy / ".psf/worktrees" / last(busy)
     assert (path / "work.txt").exists() and Workspace(path, is_temp=False, repo=busy).dirty()
+    git("stash", "-q", "-u")        # a clean repo around it says nothing about this folder
+    kept = Workspace(path, is_temp=False, repo=busy).dirty()
+    git("stash", "pop", "-q")
+    assert kept
 
 
 def test_feedback_in_a_subfolder_changes_the_file_of_the_repo(git_repo, capsys, monkeypatch):  # noqa: F811
@@ -138,6 +215,14 @@ def test_feedback_in_a_subfolder_changes_the_file_of_the_repo(git_repo, capsys, 
     f.write_text(broken := f.read_text().replace("verify_quorum", "verify_quorums", 1))
     assert "verify_quorums" in broken
     assert main(["feedback", "opt-in"]) == 5 and f.read_text() == broken
+
+
+def test_feedback_off_without_a_mode_is_not_taken_for_the_default(repo, capsys):  # noqa: F811
+    f = repo / "factory/factory.yml"
+    text = f.read_text()
+    assert "\nfeedback:" in text
+    f.write_text(text.split("\nfeedback:")[0] + "\nfeedback: off\n")
+    assert main(["feedback", "status"]) == 5 and "mode: 'off'" in capsys.readouterr().err
 
 
 SHAPES = [("feedback", ["feedback", "opt-out"]), ("feedback", ["feedback", "opt-in"]), ("runnerOptions", ["harness", "claude"])]
@@ -156,6 +241,12 @@ def test_a_section_of_another_shape(repo, capsys, section, command, value, code)
     assert main(command) == code
     if code:
         assert section in capsys.readouterr().err and f.read_text() == text
+
+
+def test_harness_shows_no_traceback_for_options_that_are_a_list(repo, capsys):  # noqa: F811
+    f = repo / "factory/factory.yml"
+    f.write_text(f.read_text() + "\nrunnerOptions:\n  - x\n")
+    assert main(["harness"]) == 5 and "runnerOptions must be a mapping" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", [["feedback", "opt-out"], ["mode", "yolo"], ["harness", "claude"]])

@@ -410,7 +410,8 @@ def _git_error(e: subprocess.SubprocessError) -> str:
     said = getattr(e, "stderr", None) or ""
     if isinstance(e, subprocess.TimeoutExpired):        # its stderr is bytes, and half a story
         said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds; a hook or a filter of the repo may be slow"
-    return "git failed: " + _printable((said or str(e))[-1200:])
+    said = said.strip() or str(e)
+    return "git failed: " + _printable(said if len(said) <= 1600 else f"{said[:600]}\n[...]\n{said[-1000:]}")
 
 
 def _git_head_error() -> str:
@@ -436,6 +437,26 @@ def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
     else:
         agent = ["--runner", "subprocess"] if getattr(args, "runner", None) == "subprocess" else []
     return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, *filter(None, [git_flag]), *map(shlex.quote, agent)])
+
+
+def _stopped(args, wf, work_id: str, resume: str) -> int:
+    """After Ctrl-C: where the item is, and how to go on from there."""
+    import shlex
+
+    from .foreman import resumable
+
+    w = wf.fold(work_id)
+    ledger = f" --ledger {shlex.quote(args.ledger)}" if args.ledger != DEFAULT_LEDGER else ""
+    if resumable(w):
+        how = resume
+    elif w.state == "HANDOFF" or w.blocked_from == "HANDOFF":
+        how = f"psf{ledger} handoff {work_id}"
+    elif w.state == "BLOCKED":
+        how = f"psf{ledger} unblock {work_id}, and then {resume}"
+    else:
+        how = ""
+    print(f"stopped: {work_id} is {w.state}" + (f"\n  to go on: {how}" if how else ""), file=sys.stderr)
+    return 130
 
 
 def _forget_git_variables() -> None:
@@ -503,11 +524,9 @@ def cmd_run(args) -> int:
         print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        from .foreman import resumable
-
-        on = foreman.work_id and resumable(wf.fold(foreman.work_id))
-        print("run stopped" + (f"\n  to go on: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}" if on else ""), file=sys.stderr)
-        return 130
+        if not foreman.work_id:
+            raise
+        return _stopped(args, wf, foreman.work_id, _printable(_resume_command(args, factory, foreman.work_id, git_flag)))
     ok, msg = log.verify_chain()
     work = result.work
     print(f"{work.id}  {work.state}  {work.goal}")
@@ -588,7 +607,10 @@ def cmd_eval_e2e_live(args) -> int:
 def cmd_cancel(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
-    if w.state == "BLOCKED" and w.blocked_from != "HANDOFF":
+    if w.state == "BLOCKED" and w.blocked_from == "HANDOFF":
+        print(f"{w.id} cannot be cancelled: its work is approved and only has to be saved, with `psf handoff {w.id}`", file=sys.stderr)
+        return 5
+    if w.state == "BLOCKED":
         print(f"{w.id} is BLOCKED. Run `psf unblock {w.id}` first, and then `psf cancel {w.id}`", file=sys.stderr)
         return 5
     w = wf.transition(w, "CANCELLED", actor="owner", reason=args.reason or "cancelled by owner")
@@ -695,8 +717,7 @@ def cmd_resume(args) -> int:
         print(f"{args.work_id}: {_git_error(e)}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print(f"{args.work_id}: stopped. Run the same command to go on", file=sys.stderr)
-        return 130
+        return _stopped(args, wf, args.work_id, "run the same command again")
     ok, msg = log.verify_chain()
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")

@@ -60,10 +60,18 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
         return "`" + shlex.join(["git", "-C", str(repo), "worktree", *args]) + "`"
 
     then = (f"move it away, make the worktree again with {command('add', '-f', '-f', str(path), branch)}, put the files back, "
-            "and then run `psf handoff`") if branch else "move it away, and run this again"
+            f"and then run `psf handoff {path.name}`") if branch else "move it away, and run this again"
+    def common(folder: Path) -> str:
+        p = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(folder), capture_output=True, text=True, errors="surrogateescape")
+        return os.path.realpath(folder / p.stdout.rstrip("\n")) if p.returncode == 0 else ""
+
     top = git("rev-parse", "--show-toplevel")
+    if top and common(path) != common(repo):        # an agent ran `git init` in it, for example
+        return (f"{path} is a git repo of its own, not a worktree of {repo}: its .git was replaced. Nothing was changed. "
+                f"Look at what is in that folder, {then.replace('put the files back', 'put the files back without that .git')}")
     if not top or os.path.realpath(top) != os.path.realpath(path):      # git here would work on the repo around it
-        return f"{path} is not a git worktree of its own: it has no .git that works. Nothing was changed. Look at what is in that folder, {then}"
+        said = "" if top else subprocess.run(["git", "status"], cwd=str(path), capture_output=True, text=True, errors="replace").stderr.strip()[:400]
+        return f"{path} is not a git worktree of its own: it has no .git that works{f' (git says: {said})' if said else ''}. Nothing was changed. Look at what is in that folder, {then}"
     try:
         mark = (Path(git("rev-parse", "--absolute-git-dir")) / "locked").read_text(errors="replace").strip()
     except OSError:
@@ -125,7 +133,8 @@ def _add_worktree(cmd: list[str], path: Path, repo: Path) -> None:
             with contextlib.suppress(OSError):
                 (path / ".git").unlink()
         if ref_lock:        # its git is gone, and nothing else makes this branch
-            ref_lock.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                ref_lock.unlink()
         subprocess.run(["git", "worktree", "remove", "-f", "-f", str(path)], cwd=str(repo), capture_output=True)
         _delete(half)
         problem = worktree_problem(path, repo) if path.exists() else ""
@@ -148,7 +157,7 @@ def _add_worktree(cmd: list[str], path: Path, repo: Path) -> None:
     if p.returncode < 0:        # killed from outside
         clean_up()
     if p.returncode > 0 and (path / ".git").exists() and not worktree_problem(path, repo):
-        err = (f"{err.strip()[-600:]}\nThe post-checkout hook of the repo failed (exit code {p.returncode}). The worktree is whole and stays, and the hook "
+        err = (f"{err.strip()}\nThe post-checkout hook of the repo failed (exit code {p.returncode}). The worktree is whole and stays, and the hook "
                f"will not run again: do by hand what it had to do in {path}, or go on without it").strip()
     if p.returncode:        # git has cleaned up after itself, or only a hook failed
         raise subprocess.CalledProcessError(p.returncode, cmd, out, err)
