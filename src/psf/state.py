@@ -170,7 +170,7 @@ class Workflow:
         self._check_guard(work, to)
         self.log.append(
             "StateChanged",
-            {"from": from_state, "to": to, "reason": reason},
+            {"from": from_state, "to": to, "reason": clean_text(reason)},
             actor=actor,
             work_id=work.id,
         )

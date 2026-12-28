@@ -2,6 +2,34 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.16 — 2026-12-29
+
+### Changed
+- `gates` and `limits` in `factory/factory.yml` refuse a key that psf does not know, and name the nearest one. Before, `verify_commands` instead of
+  `verify_command` was ignored, so the check never ran. Until such a key is corrected, `psf run`, `resume` and every other command that needs the file stop,
+  `psf audit` fails and names it, and `psf upgrade` rolls back.
+- `psf feedback` stops when the factory file is broken. Before, it went on as if feedback was allowed, also when the file held an opt-out.
+  In a subfolder of a repo the factory file of the repo counts, so its opt-out holds there too.
+
+### Added
+- `psf resume --no-supervise` goes on without the supervisor that the run or the factory file uses.
+
+### Fixed
+- `psf run --git` or `--commit` where git cannot read a commit says so, in git's words, before any agent runs. Before, it showed a traceback after the spec.
+  When git refuses the worktree later or takes too long, the message has the reason and the command to go on, and no half checkout stays behind.
+- psf never goes on, commits or pushes in a worktree folder that has no `.git` of its own, as a killed git can leave one. git there would work on your own checkout.
+  It also refuses a worktree that git has not finished making, says how to go on in both cases, and leaves the item as it is.
+  A clean-up that is stopped too, by a second Ctrl-C, leaves no half worktree that a resume would use, and `resume` clears what is left of it.
+- `psf run`, `resume` and `handoff` ignore `GIT_DIR` and the like, which git sets for a hook and for an alias in a linked worktree. Before, `--commit` then
+  committed the work to your own branch.
+- `psf resume` keeps `--git` and `--commit` of the run, whatever step it stopped at, for a run started with psf 0.4.13 or later. Before, a run that stopped before its worktree existed could go on
+  without one, and its work was lost.
+- `psf run --github` says why there is no draft PR when the push or `gh` fails, and where the work is. When `gh` gives no answer it says that the PR may
+  exist. The exit code still tells how the run itself ended.
+- A review of more than 20,000 characters without a clear decision is BLOCKED with that limit in the reason.
+- `--command`, `--model` and `cancel --reason` with bytes that are not text no longer end in an encoding error, and a factory file that is missing or not YAML
+  no longer in a traceback.
+
 ## 0.4.15 — 2026-12-29
 
 ### Fixed

@@ -88,12 +88,16 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
     Returns ``(pr_url, error)``. This is the only function in PSF that performs
     an external write, and it is only called when the operator opts in.
     """
+    from .workspace import staged_secrets, worktree_problem
+
     ws = str(workspace)
+    problem = worktree_problem(Path(ws), Path(ws).parents[2])       # <repo>/.psf/worktrees/<id>
+    if problem:
+        return None, problem
     rc, _, err = _run(["git", "add", "-A"], cwd=ws)
     if rc != 0:
         return None, f"git add failed: {err}"
     # allow an empty-tree guard: only commit if there is something to commit
-    from .workspace import staged_secrets
     secrets = staged_secrets(ws)
     if secrets:
         _run(["git", "reset", "-q"], cwd=ws)
@@ -109,7 +113,7 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
         return None, f"cannot resolve branch: {err}"
     rc, _, err = _run(["git", "push", "-u", remote, head], cwd=ws)
     if rc != 0:
-        return None, f"git push failed: {err}"
+        return None, f"git push failed: {err or f'exit code {rc}'}"
 
     cmd = ["gh", "pr", "create", "--draft", "--title", title, "--body", body,
            "--base", base, "--head", head]
@@ -117,5 +121,5 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
         cmd += ["--repo", repo]
     rc, out, err = _run(cmd, cwd=ws)
     if rc != 0:
-        return None, f"gh pr create failed: {err}"
+        return None, f"gh pr create failed: {err or out or f'exit code {rc}'}"
     return out.splitlines()[-1] if out else None, None

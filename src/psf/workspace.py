@@ -8,14 +8,20 @@ collide. Handoff turns the workspace state into a reviewable diff.
 
 from __future__ import annotations
 
+import os
+import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from .canonical import clean_text
+from .state import GateError
 
 COMMIT_TIMEOUT_SECONDS = 900
+WORKTREE_TIMEOUT_SECONDS = 900      # a post-checkout hook may install things
 
 _SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc"}
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
@@ -41,6 +47,87 @@ _SKIP_COPY = (".git", ".psf", "node_modules", ".venv", "venv", "__pycache__",
               "dist", "build", ".mypy_cache", ".pytest_cache", ".tox", ".rag")
 
 
+def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
+    """Why the work of an item must not be continued or committed in this folder; empty when it may. With `branch` for work
+    that is finished and must be saved."""
+    def git(*args: str) -> str:
+        p = subprocess.run(["git", *args], cwd=str(path), capture_output=True, text=True, errors="surrogateescape")
+        return p.stdout.rstrip("\n") if p.returncode == 0 else ""
+
+    def command(*args: str) -> str:
+        return "`" + shlex.join(["git", "-C", str(repo), "worktree", *args]) + "`"
+
+    then = (f"move it away, make the worktree again with {command('add', '-f', '-f', str(path), branch)}, put the files back, "
+            "and then run `psf handoff`") if branch else "move it away, and run this again"
+    top = git("rev-parse", "--show-toplevel")
+    if not top or os.path.realpath(top) != os.path.realpath(path):      # git here would work on the repo around it
+        return f"{path} is not a git worktree of its own: it has no .git that works. Nothing was changed. Look at what is in that folder, {then}"
+    try:
+        mark = (Path(git("rev-parse", "--absolute-git-dir")) / "locked").read_text(errors="replace").strip()
+    except OSError:
+        mark = ""
+    if mark == "initializing":      # git's own mark until every file is there; stopped before that, it removes the folder
+        return (f"git is still making the worktree {path}, or was killed while it did. Nothing was changed. Wait a moment and run this again. "
+                f"If it stays so, look at what is in that folder: if no file is missing, take the mark away with {command('unlock', str(path))} "
+                f"and run this again; else {then}")
+    return ""
+
+
+def _removed(path: Path) -> Path:
+    """Where a half checkout goes before it is deleted."""
+    return path.with_name(f".{path.name}.removed")
+
+
+def _forget_stopped(path: Path, repo: Path) -> None:
+    """Clear what a stopped git or a stopped clean-up left of a worktree whose folder is gone. git keeps such a registration
+    for ever while it has git's own mark; one that a person locked stays."""
+    shutil.rmtree(_removed(path), ignore_errors=True)
+    listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=str(repo), capture_output=True, text=True, errors="surrogateescape")
+    for entry in listing.stdout.split("\n\n"):
+        lines = entry.splitlines()
+        if "locked initializing" in lines and lines[0].startswith("worktree "):
+            there = Path(lines[0][len("worktree "):])
+            if there.name == path.name and os.path.realpath(there.parent) == os.path.realpath(path.parent):
+                subprocess.run(["git", "worktree", "remove", "-f", "-f", str(there)], cwd=str(repo), capture_output=True)
+
+
+def _add_worktree(cmd: list[str], path: Path, repo: Path) -> None:
+    """`git worktree add`, in a process group of its own: git writes the files through helpers and hooks, and those must be
+    gone too before the half checkout is removed. Only for a `path` that did not exist before."""
+    def clean_up() -> None:
+        p.kill()
+        try:
+            for _ in range(100):        # until the last of them is gone, 5 seconds at most
+                os.killpg(p.pid, signal.SIGKILL)
+                p.poll()
+                time.sleep(0.05)
+        except (AttributeError, OSError):       # none left; or a system without process groups
+            pass
+        p.wait()
+        try:
+            path.rename(_removed(path))     # in one step: stopped halfway through a delete, the folder would look like a worktree
+        except OSError:     # git had not made it yet
+            pass
+        subprocess.run(["git", "worktree", "remove", "-f", "-f", str(path)], cwd=str(repo), capture_output=True)
+        shutil.rmtree(_removed(path), ignore_errors=True)
+        problem = worktree_problem(path, repo) if path.exists() else ""
+        if problem:
+            raise GateError(problem) from None
+
+    # LANGUAGE: git translates the mark that worktree_problem() reads.
+    p = subprocess.Popen(cmd, cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
+                         env={**os.environ, "LANGUAGE": "C"})
+    try:
+        out, err = p.communicate(timeout=WORKTREE_TIMEOUT_SECONDS)
+    except BaseException:       # Ctrl-C too
+        clean_up()
+        raise
+    if p.returncode < 0:        # killed from outside
+        clean_up()
+    if p.returncode:        # else git has cleaned up after itself
+        raise subprocess.CalledProcessError(p.returncode, cmd, out, err)
+
+
 class Workspace:
     def __init__(self, path: Path, *, is_temp: bool, branch: str | None = None, repo: Path | None = None):
         self.path = path
@@ -58,7 +145,11 @@ class Workspace:
             wt_root.mkdir(parents=True, exist_ok=True)
             path = wt_root / name
             if path.exists():
+                problem = worktree_problem(path, repo_path)
+                if problem:
+                    raise GateError(problem)
                 return cls(path, is_temp=False, branch=branch, repo=repo_path)  # reuse
+            _forget_stopped(path, repo_path)
             # A branch left by an aborted run of this item may hold committed work.
             # Never delete it: re-attach a worktree to it so the work carries on.
             subprocess.run(["git", "worktree", "prune"], cwd=str(repo_path),
@@ -69,7 +160,7 @@ class Workspace:
                 add = ["git", "worktree", "add", str(path), branch]
             else:
                 add = ["git", "worktree", "add", "-b", branch, str(path), base]
-            subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, errors="replace", timeout=120)
+            _add_worktree(add, path, repo_path)
             return cls(path, is_temp=False, branch=branch, repo=repo_path)
         path = Path(tempfile.mkdtemp(prefix=f"psf-{name}-"))
         # A deterministic gate (e.g. `pytest`) needs the project present. With a
@@ -113,6 +204,9 @@ class Workspace:
         """
         if self.is_temp or self.repo is None:
             return False, "not a git worktree"
+        problem = worktree_problem(self.path, self.repo, self.branch or "")
+        if problem:
+            return False, problem
         add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
         if add.returncode != 0:
             return False, f"git add failed: {(add.stderr or add.stdout).strip()[-500:]}"

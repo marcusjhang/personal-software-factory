@@ -81,10 +81,10 @@ daemon mode is a later milestone.
 | `runner` | enum | no | `mock` \| `subprocess`. Default `mock`. |
 | `runnerOptions` | mapping | no | Runner-specific (e.g. `command`, `timeout`). |
 | `agents` | mapping | yes | Role → agent spec. |
-| `gates` | mapping | no | Gate policy: `spec_approval: true`; `verify_quorum: 1\|2` (default 1) — independent verifications per build, all must pass to reach REVIEW. |
-| `limits` | mapping | no | `max_attempts`, `max_minutes`, `max_cost`. |
+| `gates` | mapping | no | Gate policy: `spec_approval: true`; `verify_quorum: 1\|2` (default 1) — independent verifications per build, all must pass to reach REVIEW; `verify_command`: a string or a list; `code_review`: `max_highs`, `max_rounds`. |
+| `limits` | mapping | no | `max_attempts`, `max_minutes`, `max_usd`. |
 
-Unknown top-level keys are rejected.
+Unknown keys at the top level, in `gates` and in `limits` are rejected.
 
 ### 4.2 Agent spec
 

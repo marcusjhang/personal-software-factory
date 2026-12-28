@@ -143,7 +143,7 @@ def run_audit(factory_path: str | Path = "factory", ledger_path: str | Path = ".
             f = load_factory(fp)
             report.add("factory.compile", OK, f"{f.name} runner={f.runner} max_attempts={f.max_attempts}")
         except FactoryError as e:
-            report.add("factory.compile", FAIL, str(e).splitlines()[0])
+            report.add("factory.compile", FAIL, " ".join(str(e).split()))
     else:
         report.add("factory.compile", WARN, f"no factory at {fp} (run `psf init`)")
 

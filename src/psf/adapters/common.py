@@ -73,11 +73,14 @@ def decision_word(value):
     return _DECISIONS.get(re.sub(r"[\s-]+", "_", value.strip().lower())) if isinstance(value, str) else None
 
 
+REVIEW_TAIL = 20_000        # bounded: each try reads on from its brace
+
+
 def review_decision(text: str):
     """The JSON decision that ends the answer, on one line or many; None when the answer does not end with one. Prose is
     not read. An approval after another "decision" is None too: it may be an example of the answer after a fix."""
     text = text.rstrip(" \t\r\n`*.")
-    tail = text[-20_000:]       # bounded: each try reads on from its brace
+    tail = text[-REVIEW_TAIL:]
     for start in re.finditer("{", tail):        # the outermost object first
         try:
             data, end = json.JSONDecoder(strict=False).raw_decode(tail, start.start())
@@ -281,6 +284,9 @@ def handle(task: dict, harness: str, *, model: str | None = None, timeout: int =
     if role == "review":
         data = review_decision(out)
         if not data:
+            if len(out) > REVIEW_TAIL:
+                emit(False, {}, f"no clear decision in the review of {len(out)} characters. The decision that ends it must fit in the last "
+                                f"{REVIEW_TAIL}, with no other decision before an approval: ...{out[-60:]}")
             emit(False, {}, f"no clear decision in the review: {out[-200:]}")
         emit(True, data, out[-200:])
     emit(False, {}, f"unknown role {role}")

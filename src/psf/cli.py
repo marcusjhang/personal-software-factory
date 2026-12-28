@@ -18,17 +18,24 @@ from .foreman import Foreman
 from .improve import run_improvement
 from .scaffold import (DEFAULT_UPSTREAM, Lock, digest, factory_file,
                        render_template, write_lock, write_scaffold)
-from .schema import FactoryError, load as load_factory
+from .schema import FactoryError, load as load_factory, read_raw
 from .state import GateError, Workflow
 
 DEFAULT_FACTORY = "factory"
 DEFAULT_LEDGER = ".psf/factory.db"
 
 def _feedback_cfg(args) -> tuple[str | None, str]:
-    try:
-        factory = load_factory(args.factory)
-    except FactoryError:
-        return None, "hint"
+    path = Path(args.factory)
+    if path == Path(DEFAULT_FACTORY) and not factory_file(path).exists():
+        here = Path.cwd()       # in a subfolder the file of the repo counts: it may hold an opt-out
+        while not (here / ".git").exists() and here != here.parent:
+            here = here.parent
+            if factory_file(here / DEFAULT_FACTORY).is_file():
+                path = here / DEFAULT_FACTORY
+                break
+        else:
+            return None, "hint"
+    factory = load_factory(path)        # a broken file is an error for the same reason
     fb = getattr(factory, "feedback", {}) or {}
     mode = fb.get("mode") or ("auto" if fb.get("publish") else "hint")
     return fb.get("upstream"), mode
@@ -41,7 +48,7 @@ def _set_feedback(*, mode: str | None = None, upstream: str | None = None,
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     fb = raw.setdefault("feedback", {})
     if mode is not None:
         fb["mode"] = mode
@@ -297,7 +304,7 @@ def _set_mode(mode: str, factory_path: str = "factory") -> Path:
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     raw["mode"] = mode
     # yolo/hitl are not YAML booleans, but quote for safety/consistency
     text = yaml.safe_dump(raw, sort_keys=False)
@@ -322,7 +329,7 @@ def _set_harness(value: str, *, model: str | None = None, permissions: str | Non
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     raw["runner"] = "subprocess"
     cmd = [sys.executable, "-m", f"psf.adapters.{value}"]
     if model:
@@ -393,8 +400,56 @@ def _supervisor(factory):
     return build_classifier(factory.classifier) if factory.supervisor_enabled else None
 
 
+def _git_error(e: subprocess.SubprocessError) -> str:
+    said = getattr(e, "stderr", None) or ""
+    if isinstance(e, subprocess.TimeoutExpired):        # its stderr is bytes, and half a story
+        said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds; a hook or a filter of the repo may be slow"
+    return "git failed: " + _printable((said or str(e))[-300:])
+
+
+def _git_head_error() -> str:
+    """Why git cannot read a commit here; empty when it can."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        return f"git cannot start: {e}"
+    return "" if p.returncode == 0 else f"git says: {_printable(p.stderr[-400:])}"
+
+
+def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
+    import shlex
+
+    from .agents import built_in
+
+    paths = [x for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
+             if getattr(args, name) != default for x in (f"--{name}", getattr(args, name))]
+    if factory.runner == "mock" or built_in(factory):       # the ledger has it
+        agent = []
+    elif getattr(args, "command", None):
+        agent = ["--command", args.command if args.command.isprintable() else "<the same command>"]
+    else:
+        agent = ["--runner", "subprocess"] if getattr(args, "runner", None) == "subprocess" else []
+    return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, git_flag, *map(shlex.quote, agent)])
+
+
+def _forget_git_variables() -> None:
+    """git sets these for a hook, and in a linked worktree for an alias. They would point the git of an item's worktree at
+    the repo of the user. (`psf review` in a hook needs them.)"""
+    import os
+
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(name, None)
+
+
 def cmd_run(args) -> int:
+    _forget_git_variables()
     factory, log, wf = _load(args)
+    git_flag = "--commit" if getattr(args, "commit", False) else "--git" if args.git else ""
+    problem = _git_head_error() if git_flag else ""
+    if problem:
+        print(f"{git_flag} needs a git repo with at least one commit. Nothing was started. {problem}", file=sys.stderr)
+        return 2
     if getattr(args, "runner", None):
         factory.runner = args.runner
     if getattr(args, "command", None):
@@ -428,14 +483,18 @@ def cmd_run(args) -> int:
     from .durability import Fenced
 
     durability = Durability(Path(args.ledger).with_name("durability.db"))
+    foreman = Foreman(factory, wf, durability=durability, classifier=classifier)
     try:
-        result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
+        result = foreman.run(
             args.goal, approve=not args.no_approve, finish=args.finish,
             repo=repo, use_git=args.git or getattr(args, "commit", False),
             commit=getattr(args, "commit", False),
         )
     except (GateError, Fenced) as e:
         print(f"run stopped: {e}", file=sys.stderr)
+        return 2
+    except subprocess.SubprocessError as e:
+        print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     work = result.work
@@ -453,23 +512,36 @@ def cmd_run(args) -> int:
     if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and (args.git or getattr(args, "commit", False)):
         from .github import available, find_pr_for_branch, pr_target, publish_draft_pr
 
+        wt = repo / ".psf" / "worktrees" / work.id
+        branch = f"psf/{work.id}"
+        where = f"\n  the work is on branch {branch}, in {wt}"
         if not available():
-            print("  github: `gh` not available; skipping draft PR", file=sys.stderr)
+            print(f"  github: `gh` not available; skipping draft PR{where}", file=sys.stderr)
             return 0
         try:
             remote, pr_repo = pr_target(repo)
         except ValueError as e:
-            print(f"  github: no draft PR: {e}", file=sys.stderr)
+            print(f"  github: no draft PR: {e}{where}", file=sys.stderr)
         else:
-            wt = repo / ".psf" / "worktrees" / work.id
-            branch = f"psf/{work.id}"
             key = f"{work.id}:github.pr"
 
+            why = ""
+
             def _sender():
-                url, err = publish_draft_pr(wt, title=work.goal,
-                                            body=f"Work item {work.id}\nspec {work.spec_digest}",
-                                            remote=remote, repo=pr_repo)
+                nonlocal why
+                try:
+                    url, err = publish_draft_pr(wt, title=work.goal,
+                                                body=f"Work item {work.id}\nspec {work.spec_digest}",
+                                                remote=remote, repo=pr_repo)
+                except subprocess.TimeoutExpired as e:
+                    why = (f"draft PR UNKNOWN: `{' '.join(e.cmd[:2])}` gave no answer in {e.timeout:g} seconds. The branch or the PR may exist: "
+                           "look on GitHub before you try again")
+                    raise
+                except OSError as e:
+                    why = f"no draft PR: {e}"
+                    raise
                 if err:
+                    why = f"no draft PR: {err}"
                     raise RuntimeError(err)
                 return {"url": url}
 
@@ -480,8 +552,10 @@ def cmd_run(args) -> int:
                 item = durability.reconcile(key, lambda: {"url": existing} if existing else None)
             if item.status != "CONFIRMED":
                 item = durability.send(key, _sender)
-            detail = item.response_digest or item.status
-            print(f"  github: draft PR {item.status} ({detail})")
+            if why:
+                print(f"  github: {_printable(why)}{where}", file=sys.stderr)
+            else:
+                print(f"  github: draft PR {item.status} ({item.response_digest or item.status})")
     return 0 if work.state in ("DONE", "HANDOFF") else 3
 
 
@@ -510,8 +584,9 @@ def cmd_cancel(args) -> int:
 def cmd_handoff(args) -> int:
     """Retry the handoff commit for an item blocked by handoff:commit_failed (or left in HANDOFF)."""
     from .foreman import commit_handoff
-    from .workspace import Workspace
+    from .workspace import Workspace, worktree_problem
 
+    _forget_git_variables()
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
     if not (w.state == "HANDOFF" or (w.state == "BLOCKED" and w.blocked_from == "HANDOFF")):
@@ -521,6 +596,10 @@ def cmd_handoff(args) -> int:
     path = repo / ".psf" / "worktrees" / w.id
     if not path.exists():
         print(f"no worktree at {path}", file=sys.stderr)
+        return 2
+    problem = worktree_problem(path, repo, f"psf/{w.id}")
+    if problem:
+        print(f"{w.id}: {problem}", file=sys.stderr)
         return 2
     if w.state == "BLOCKED":
         w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
@@ -543,6 +622,7 @@ def cmd_resume(args) -> int:
     from .durability import Durability, Fenced
     from .foreman import resumable
 
+    _forget_git_variables()
     factory, log, wf = _load(args)
     mock = args.runner == "mock"
     if bool(args.harness) + bool(args.command) + mock > 1:
@@ -572,19 +652,22 @@ def cmd_resume(args) -> int:
     elif log.for_work(args.work_id) and used != agent_record(factory) and resumable(wf.fold(args.work_id)):
         print(f"{args.work_id}: psf cannot tell which agent this run used. Resume again with the options of the run: `--harness "
               "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
-              "Add `--commit` if the run had it.", file=sys.stderr)
+              "Add `--git` or `--commit` if the run had it.", file=sys.stderr)
         return 2
     work = wf.fold(args.work_id) if log.for_work(args.work_id) else None
     had_spec = bool(work and work.approval_digest)
-    supervisor = (work and work.options or {}).get("supervisor")
-    if supervisor:      # `--supervise` and `--classifier` of the run still hold
+    options = work and work.options or {}
+    supervisor = options.get("supervisor")
+    if args.no_supervise:
+        factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": False}
+    elif supervisor:      # `--supervise` and `--classifier` of the run still hold
         factory.classifier["provider"] = supervisor
         factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": True}
     repo = _worktree_repo(args.work_id)
-    commit = bool(getattr(args, "commit", False))
+    commit = bool(args.commit or options.get("commit"))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
                                      capture_output=True, text=True).stdout.strip())
-    use_git = bool(args.git or commit or has_branch
+    use_git = bool(args.git or commit or options.get("git") or has_branch
                    or (repo / ".psf" / "worktrees" / args.work_id).exists())
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     try:
@@ -593,8 +676,8 @@ def cmd_resume(args) -> int:
     except (GateError, Fenced) as e:
         print(f"{args.work_id}: {e}", file=sys.stderr)
         return 2
-    except subprocess.CalledProcessError as e:
-        print(f"{args.work_id}: git failed: {(e.stderr or '').strip()[-300:]}", file=sys.stderr)
+    except subprocess.SubprocessError as e:
+        print(f"{args.work_id}: {_git_error(e)}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     w = result.work
@@ -683,6 +766,8 @@ def cmd_feedback(args) -> int:
         print("feedback: OFF — nothing will be sent; re-enable with `psf feedback opt-in`")
         return 0
     if args.action == "opt-in":
+        if factory_file(args.factory).exists():
+            load_factory(args.factory)      # before it is written, not after
         mode = "auto" if getattr(args, "auto", False) else "hint"
         _set_feedback(mode=mode, factory_path=args.factory)
         upstream, _ = _feedback_cfg(args)
@@ -1173,6 +1258,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--harness", choices=["claude", "opencode", "codex"], help="go on with this agent (default: the one the run used)")
     s.add_argument("--model", help="model id for --harness")
     s.add_argument("--permissions", choices=["safe", "workspace", "full"], help="autonomy profile for --harness")
+    s.add_argument("--no-supervise", action="store_true", help="go on without the supervisor that the run or factory.yml uses")
     s.set_defaults(func=cmd_resume)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")
