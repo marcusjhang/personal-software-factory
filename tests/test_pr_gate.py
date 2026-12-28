@@ -525,6 +525,7 @@ def test_long_blank_bodies_are_judged_quickly():
 
 def test_a_pr_into_another_branch_cannot_turn_the_commit_green(repo):
     repo.record_all()
+    repo.sh("git", "branch", "weak", "main")
     repo.gh(ref="weak")
     assert publish(repo).returncode == 0
     assert repo.gh()["statuses"][-1][2] == "context=pr-gate/weak"
@@ -654,3 +655,46 @@ def test_the_hook_does_not_guess_a_computed_folder(repo):
     # a `cd` on its own line counts: here the other checkout has no results yet
     repo.sh("git", "worktree", "add", "-q", "--detach", str(repo.tmp / "tree"), "HEAD~1")
     assert repo.hook(f"cd {repo.tmp / 'tree'}\ngh pr create").returncode == 2
+
+
+def move(repo, branch="main"):
+    """One more commit on a branch that is not checked out, as when another PR is merged."""
+    new = repo.sh("git", "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "another PR")
+    repo.sh("git", "update-ref", f"refs/heads/{branch}", new)
+
+
+def test_a_green_pr_fails_once_its_base_moves_on(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    move(repo)
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == 1 and "1 commit behind `main`" in p.stdout
+    assert p.stdout.count("  - ") == 1 and repo.gh()["statuses"][-1][1] == "state=failure"
+    move(repo)
+    assert "2 commits behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+    repo.sh("git", "merge", "-q", "--no-edit", "main")
+    repo.gh(head=repo.sh("git", "rev-parse", "HEAD"))
+    assert "behind" not in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout       # current again; the new commit needs new receipts
+
+
+def test_a_pr_is_compared_with_its_own_base(repo):
+    repo.sh("git", "branch", "release/1.0", "main")
+    move(repo)
+    repo.gh(ref="release/1.0")
+    assert "behind" not in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+    move(repo, "release/1.0")
+    assert "1 commit behind `release/1.0`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+@pytest.mark.parametrize("files, stops", [(["README.md", "docs/a.md"], False), (["README.md", "app.py"], True), (["AGENTS.md"], True)])
+def test_only_a_docs_pr_may_be_behind(repo, files, stops):
+    move(repo)
+    repo.gh(files=files)
+    assert ("behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout) is stops
+
+
+def test_the_gate_stops_when_github_cannot_say_how_far_behind(repo):
+    repo.gh(ref="gone")
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == g.CANNOT_JUDGE and repo.gh()["statuses"][-1][1] == "state=error"

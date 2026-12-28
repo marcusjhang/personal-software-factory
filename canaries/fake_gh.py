@@ -19,6 +19,11 @@ if "/comments" in path: out([d["comments"]])
 if "/files" in path: out([[{"filename": f, "status": "removed" if f in d.get("removed", []) else "modified"} for f in d["files"]]])
 if path.endswith("/commits/main"):
     out({"sha": subprocess.run(["git", "rev-parse", "main"], capture_output=True, text=True).stdout.strip()})
+if "/compare/" in path:
+    base, head = path.split("/compare/")[1].split("?")[0].split("...")
+    p = subprocess.run(["git", "rev-list", "--count", f"{head}..{base.replace('%2F', '/')}"], capture_output=True, text=True)
+    if p.returncode: print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    out({"behind_by": int(p.stdout)})
 if "/contents/" in path:
     name, ref = path.split("/contents/")[1].split("?ref=")
     p = subprocess.run(["git", "show", ref + ":" + name], capture_output=True)

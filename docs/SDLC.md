@@ -27,6 +27,8 @@ This is a `python` project.
 7. Whoever merges judges the PR one last time with the default branch's copy of the gate, because the copy in the PR's
    checkout could have been edited. Merge only on success (use your default branch's name for `main`):
    `git fetch -q origin main && git show origin/main:scripts/pr-gate/pr_gate.py > /tmp/pr_gate.py && python3 -I /tmp/pr_gate.py gate --pr <n> --status`
+   A PR that is behind its base branch fails here even if it was green before, because the two together were never checked (docs-only PRs
+   may be behind). So merge one PR at a time. For the next one: merge the base into the branch, then redo steps 2 to 6 on the new commit.
 
 ### When you cannot start agents
 Steps 3 and 4 (and the check before a release) need someone who did not build the change. If this project may not start agents, or no review tool is set

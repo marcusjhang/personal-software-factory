@@ -38,6 +38,7 @@ halfway, someone who is not allowed. This list becomes your tests and the Blast 
    If you cannot start agents, do not check your own work. Follow "When you cannot start agents" in `docs/SDLC.md`.
 3. Judge each finding on its merits and fix every Important one, with a test. Commit, then repeat this step on the new
    commit. For a small fix, both agents may check only what changed since the last round, plus the main flow.
+   The same holds after you merged the base branch in: they check where the two changes meet, plus the main flow.
 4. Record both results with the commands in `docs/SDLC.md`. Record what they said, not what you hoped.
 5. Three rounds without a clean result means the approach is wrong. Stop and report.
 

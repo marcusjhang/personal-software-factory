@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 GATE_PATH = "scripts/pr-gate/pr_gate.py"
 CONFIG_PATH = "scripts/pr-gate/config.json"
@@ -267,10 +268,17 @@ def combine(results, names) -> dict:
     return out
 
 
+def all_docs(files, cfg: dict) -> bool:
+    return bool(files) and all(any_match(cfg["docs"], f) and not any_match(cfg["protected"], f) for f in files)
+
+
 def judge(pr: dict, comments, ci: dict, cfg: dict) -> "tuple[list[str], list[str]]":
     """(problems, waiting). The PR passes only when both are empty. Comments must be oldest first."""
     problems = structure_problems(pr["title"], pr["body"], pr["labels"], pr["files"], cfg, pr.get("gone", ()))
     waiting = []
+    if pr.get("behind") and not all_docs(pr["files"], cfg):
+        n = pr["behind"]
+        problems.insert(0, f"{n} commit{'s'[:n > 1]} behind `{pr['base']}`: bring the branch up to date, then redo the checks")
     for kind in required_kinds(pr["files"], pr["labels"], pr["body"], cfg):
         mine = [r for r in (parse_receipt(c["body"]) for c in comments if c["permission"] in WRITERS)
                 if r and r.get("kind") == kind and r.get("pr") == pr["number"] and r.get("sha") == pr["head"]]
@@ -358,9 +366,12 @@ def load_pr(repo: str, number: int) -> dict:
     names = {f["filename"] for f in files} | renamed
     gone = {f["filename"] for f in files if f.get("status") == "removed"} | renamed
     default = raw["base"]["repo"]["default_branch"]
+    # Page 2 of one commit: the count without the diff. The PR's own `base.sha` is old, so ask by the branch name.
+    compared = api(f"repos/{repo}/compare/{quote(raw['base']['ref'], safe='')}...{raw['head']['sha']}?per_page=1&page=2")
     return {"number": number, "title": raw["title"] or "", "body": raw["body"] or "", "state": raw["state"],
             "labels": [x["name"] for x in raw["labels"]], "files": sorted(names), "gone": gone,
             "head": raw["head"]["sha"], "base": raw["base"]["ref"], "default": default,
+            "behind": compared["behind_by"],
             "rules": api(f"repos/{repo}/commits/{default}")["sha"]}
 
 
@@ -637,8 +648,7 @@ def docs_only(cfg: dict, cwd: Path) -> bool:
             continue
     else:
         return False
-    files = [f for f in changed if f]
-    return bool(files) and all(any_match(cfg["docs"], f) and not any_match(cfg["protected"], f) for f in files)
+    return all_docs([f for f in changed if f], cfg)
 
 
 def uses_gate(cwd: Path) -> bool:
