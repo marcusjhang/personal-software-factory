@@ -1,15 +1,18 @@
 """Six small stops that gave no reason, or the wrong one."""
 
+import shlex
 import subprocess
 import sys
+import time
 import traceback
 
 import pytest
 
 from psf.cli import main
 from psf.events import EventLog
+from psf.state import Workflow
 from test_adapter_answers import APPROVE, answer
-from test_agent_failure import repo, run  # noqa: F401
+from test_agent_failure import AGENT, repo, run  # noqa: F401
 from test_early_stops import git_repo, go_on  # noqa: F401
 from test_github_remote import two  # noqa: F401
 
@@ -169,20 +172,126 @@ def test_the_message_after_a_refused_worktree_leads_to_the_work(git_repo, capsys
     assert ("HandoffCommitted" in [e.type for e in EventLog(".psf/factory.db").for_work(item["id"])]) is (flag == "--commit")
 
 
-def test_a_worktree_that_takes_too_long_leaves_nothing_half_done(git_repo, capsys, monkeypatch):  # noqa: F811
-    real = subprocess.run
+def git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
-    def slow(cmd, *args, **kwargs):
-        if cmd[:3] == ["git", "worktree", "add"]:
-            real(cmd, *args, **kwargs)
-            raise subprocess.TimeoutExpired(cmd, 120, stderr=b"Preparing \xff")
-        return real(cmd, *args, **kwargs)
-    with monkeypatch.context() as m:
-        m.setattr("psf.workspace.subprocess.run", slow)
-        code, item, text, _ = run(git_repo, capsys, "none", args=["--commit"])
-    assert code == 2 and "120 seconds" in text
-    assert not (git_repo / ".psf" / "worktrees" / item["id"]).exists()
-    assert main(["resume", item["id"], "--command", f"python3 {git_repo / 'agent.py'}"]) == 0
+
+@pytest.fixture
+def busy(git_repo):  # noqa: F811
+    """A repo in use: an edit and a new file that are not committed."""
+    (git_repo / "README.txt").write_text("v1")
+    git("add", "README.txt")
+    git("commit", "-qm", "readme")
+    (git_repo / "README.txt").write_text("not finished")
+    (git_repo / "notes.txt").write_text("private")
+    before = git("rev-parse", "main"), git("status", "--short")
+    yield git_repo
+    assert (git("rev-parse", "main"), git("status", "--short")) == before
+
+
+@pytest.mark.parametrize("stop", ["timeout", "ctrl-c"])
+def test_a_worktree_that_takes_too_long_leaves_nothing_half_done(busy, capsys, monkeypatch, stop):
+    """git starts a helper that goes on writing; it must be gone before the clean-up."""
+    hook = busy / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\n(i=0; while [ $i -lt 40 ]; do mkdir -p \"$PWD\"; echo $i > \"$PWD/late$i\"; i=$((i+1)); sleep 0.1; done)\n")
+    hook.chmod(0o755)
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 1)
+    capsys.readouterr()
+    if stop == "ctrl-c":
+        real = subprocess.Popen.communicate
+
+        def interrupted(self, *args, **kwargs):
+            if kwargs.get("timeout") == 1:
+                time.sleep(0.5)
+                raise KeyboardInterrupt
+            return real(self, *args, **kwargs)
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr(subprocess.Popen, "communicate", interrupted)
+            main(["run", "x", "--no-ask", "--commit", "--runner", "mock"])
+    else:
+        assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
+        assert "gave no answer in 1 seconds" in capsys.readouterr().err
+    work_id = EventLog(busy / ".psf/factory.db").work_ids()[0]
+    time.sleep(0.5)
+    assert not (busy / ".psf/worktrees" / work_id).exists() and work_id not in git("worktree", "list")
+    hook.unlink()
+    monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 60)
+    assert main(["resume", work_id, "--commit"]) == 0
+    assert git("log", "--format=%s", "-1", f"psf/{work_id}").strip() != "readme"
+
+
+@pytest.mark.parametrize("command", ["resume", "handoff"])
+def test_a_folder_that_is_not_the_worktree_is_never_committed(busy, capsys, command):
+    """What a killed git can leave: files without .git, so that git there means the repo of the user."""
+    (busy / ".git/refs/heads/psf").write_text("0" * 40)
+    assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
+    (busy / ".git/refs/heads/psf").unlink()
+    work_id = EventLog(busy / ".psf/factory.db").work_ids()[0]
+    half = busy / ".psf/worktrees" / work_id
+    half.mkdir(parents=True)
+    (half / "README.txt").write_text("v1")
+    if command == "handoff":
+        wf = Workflow(EventLog(busy / ".psf/factory.db"))
+        for state in ("BUILD", "VERIFY", "REVIEW", "HANDOFF"):
+            wf.log.append("StateChanged", {"from": "", "to": state, "reason": ""}, work_id=work_id)
+    capsys.readouterr()
+    assert main([command, work_id]) in (2, 3)
+    err = capsys.readouterr().err
+    assert "is not a git worktree of its own" in err and str(half) in err
+    assert (half / "README.txt").exists()
+
+
+def test_a_locked_worktree_that_is_elsewhere_keeps_its_registration(git_repo, capsys):  # noqa: F811
+    (git_repo / ".git/refs/heads/psf").write_text("0" * 40)
+    assert main(["run", "x", "--no-ask", "--git", "--runner", "mock"]) == 2
+    (git_repo / ".git/refs/heads/psf").unlink()
+    work_id = EventLog(git_repo / ".psf/factory.db").work_ids()[0]
+    path = git_repo / ".psf/worktrees" / work_id
+    git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(path))
+    git("worktree", "lock", str(path))
+    path.rename(git_repo / "away")
+    assert main(["resume", work_id, "--git"]) == 2
+    assert work_id in git("worktree", "list")
+
+
+@pytest.mark.parametrize("args", [["feedback", "opt-out"], ["feedback", "opt-in"], ["mode", "yolo"], ["harness", "claude"]])
+@pytest.mark.parametrize("fault", ["gates:\n  - [", None])
+def test_a_command_that_writes_the_factory_file_says_what_is_wrong_with_it(repo, capsys, args, fault):  # noqa: F811
+    f = repo / "factory" / "factory.yml"
+    f.write_text(fault) if fault else f.unlink()
+    assert main(args) == 5
+    assert "error: " in capsys.readouterr().err
+    assert f.read_text() == fault if fault else not f.exists()
+
+
+def test_the_defaults_hold_however_the_missing_folder_is_written(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--factory", "./factory", "feedback", "status"]) == 0
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_the_printed_command_names_the_agent_of_the_run(git_repo, capsys, pinned):  # noqa: F811
+    """`--runner subprocess` with a command in the factory file; and `--command` that the mock never used."""
+    (git_repo / ".git/refs/heads/psf").write_text("0" * 40)
+    if pinned:
+        run(git_repo, capsys, "none")        # writes agent.py
+        factory_text(git_repo, "runner: mock", f"runner: mock\nrunnerOptions:\n  command: [{sys.executable}, {git_repo / 'agent.py'}]")
+        args = ["--runner", "subprocess"]
+    else:
+        args = ["--command", "false"]
+    capsys.readouterr()
+    assert main(["run", "x", "--no-ask", "--git", *args]) == 2
+    said = capsys.readouterr().err.split("once git works: psf ")[1].strip()
+    assert ("--runner subprocess" in said) is pinned and "--command" not in said
+    (git_repo / ".git/refs/heads/psf").unlink()
+    assert main(shlex.split(said)) == 0
+
+
+def test_a_command_that_cannot_be_shown_is_not_shown_changed(git_repo, capsys):  # noqa: F811
+    (git_repo / ".git/refs/heads/psf").write_text("0" * 40)
+    (git_repo / "agent.py").write_text(AGENT % {"seen": str(git_repo / "seen"), "bad": "none", "times": 0, "how": "pass"})
+    assert main(["run", "x", "--no-ask", "--git", "--runner", "subprocess", "--command", f"{sys.executable} agent.py caf\udce9"]) == 2
+    assert "--command '<the same command>'" in capsys.readouterr().err
 
 
 def test_a_draft_pr_without_an_answer_is_unknown_and_says_so(two, capsys, monkeypatch):  # noqa: F811

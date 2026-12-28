@@ -18,14 +18,14 @@ from .foreman import Foreman
 from .improve import run_improvement
 from .scaffold import (DEFAULT_UPSTREAM, Lock, digest, factory_file,
                        render_template, write_lock, write_scaffold)
-from .schema import FactoryError, load as load_factory
+from .schema import FactoryError, load as load_factory, read_raw
 from .state import GateError, Workflow
 
 DEFAULT_FACTORY = "factory"
 DEFAULT_LEDGER = ".psf/factory.db"
 
 def _feedback_cfg(args) -> tuple[str | None, str]:
-    if args.factory == DEFAULT_FACTORY and not factory_file(args.factory).exists():
+    if Path(args.factory) == Path(DEFAULT_FACTORY) and not factory_file(args.factory).exists():
         return None, "hint"
     factory = load_factory(args.factory)        # a broken file is an error: it may hold an opt-out
     fb = getattr(factory, "feedback", {}) or {}
@@ -40,7 +40,7 @@ def _set_feedback(*, mode: str | None = None, upstream: str | None = None,
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     fb = raw.setdefault("feedback", {})
     if mode is not None:
         fb["mode"] = mode
@@ -296,7 +296,7 @@ def _set_mode(mode: str, factory_path: str = "factory") -> Path:
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     raw["mode"] = mode
     # yolo/hitl are not YAML booleans, but quote for safety/consistency
     text = yaml.safe_dump(raw, sort_keys=False)
@@ -321,7 +321,7 @@ def _set_harness(value: str, *, model: str | None = None, permissions: str | Non
     import yaml
 
     p = factory_file(factory_path)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = read_raw(p) or {}
     raw["runner"] = "subprocess"
     cmd = [sys.executable, "-m", f"psf.adapters.{value}"]
     if model:
@@ -408,12 +408,19 @@ def _git_head_error() -> str:
     return "" if p.returncode == 0 else f"git says: {_printable(p.stderr[-400:])}"
 
 
-def _resume_command(args, work_id: str, git_flag: str) -> str:
+def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
     import shlex
+
+    from .agents import built_in
 
     paths = [x for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
              if getattr(args, name) != default for x in (f"--{name}", getattr(args, name))]
-    agent = ["--command", args.command] if getattr(args, "command", None) else []
+    if factory.runner == "mock" or built_in(factory):       # the ledger has it
+        agent = []
+    elif getattr(args, "command", None):
+        agent = ["--command", args.command if args.command.isprintable() else "<the same command>"]
+    else:
+        agent = ["--runner", "subprocess"] if getattr(args, "runner", None) == "subprocess" else []
     return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, git_flag, *map(shlex.quote, agent)])
 
 
@@ -468,7 +475,7 @@ def cmd_run(args) -> int:
         print(f"run stopped: {e}", file=sys.stderr)
         return 2
     except subprocess.SubprocessError as e:
-        print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, foreman.work_id, git_flag))}", file=sys.stderr)
+        print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     work = result.work
@@ -734,6 +741,8 @@ def cmd_feedback(args) -> int:
         print("feedback: OFF — nothing will be sent; re-enable with `psf feedback opt-in`")
         return 0
     if args.action == "opt-in":
+        if factory_file(args.factory).exists():
+            load_factory(args.factory)      # before it is written, not after
         mode = "auto" if getattr(args, "auto", False) else "hint"
         _set_feedback(mode=mode, factory_path=args.factory)
         upstream, _ = _feedback_cfg(args)

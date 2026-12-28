@@ -119,17 +119,22 @@ class Factory:
         return self.agents[role]
 
 
+def read_raw(p: Path) -> Any:
+    """The factory file as it is written, not validated."""
+    if not p.is_file():
+        raise FactoryError(f"factory definition not found: {p}")
+    try:
+        return yaml.safe_load(p.read_text())
+    except yaml.YAMLError as e:
+        raise FactoryError(f"invalid factory definition:\n  - {p} is not valid YAML: {' '.join(str(e).split())}") from e
+
+
 def load(path: str | Path) -> Factory:
     """Load and validate a factory definition from a file or directory."""
     p = Path(path)
     if p.is_dir():
         p = p / "factory.yml"
-    if not p.exists():
-        raise FactoryError(f"factory definition not found: {p}")
-    try:
-        raw = yaml.safe_load(p.read_text())
-    except yaml.YAMLError as e:
-        raise FactoryError(f"invalid factory definition:\n  - {p} is not valid YAML: {' '.join(str(e).split())}") from e
+    raw = read_raw(p)
     errors = validate(raw, base_dir=p.parent)
     if errors:
         raise FactoryError("invalid factory definition:\n  - " + "\n  - ".join(errors))

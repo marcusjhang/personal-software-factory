@@ -16,12 +16,14 @@ What changed in psf and why. Newest first. Consumer projects get template change
 ### Fixed
 - `psf run --git` or `--commit` where git cannot read a commit says so, in git's words, before any agent runs. Before, it showed a traceback after the spec.
   When git refuses the worktree later or takes too long, the message has the reason and the command to go on, and no half checkout stays behind.
-- `psf resume` keeps `--git` and `--commit` of the run, whatever step it stopped at. Before, a run that stopped before its worktree existed could go on
+- psf never goes on, commits or pushes in a worktree folder that has no `.git` of its own, as a killed git can leave one. git there would work on your own checkout.
+- `psf resume` keeps `--git` and `--commit` of the run, whatever step it stopped at, for a run started with psf 0.4.13 or later. Before, a run that stopped before its worktree existed could go on
   without one, and its work was lost.
 - `psf run --github` says why there is no draft PR when the push or `gh` fails, and where the work is. When `gh` gives no answer it says that the PR may
   exist. The exit code still tells how the run itself ended.
 - A review of more than 20,000 characters without a clear decision is BLOCKED with that limit in the reason.
-- `--command`, `--model` and `cancel --reason` with bytes that are not text no longer end in an encoding error, and a factory file that is not YAML no longer in a traceback.
+- `--command`, `--model` and `cancel --reason` with bytes that are not text no longer end in an encoding error, and a factory file that is missing or not YAML
+  no longer in a traceback.
 
 ## 0.4.15 — 2026-12-29
 
