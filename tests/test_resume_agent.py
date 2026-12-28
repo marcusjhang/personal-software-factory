@@ -139,12 +139,12 @@ def test_a_run_with_its_own_command_is_not_given_to_another_own_command(repo, ca
     assert a not in "".join(json.dumps(e.payload) for e in EventLog(".psf/factory.db"))
 
 
-def pin(command):
+def pin(command, runner="subprocess"):
     import yaml
     from psf.cli import factory_file
     f = factory_file("factory")
     raw = yaml.safe_load(f.read_text())
-    raw.update(runner="subprocess", runnerOptions={"command": command.split()})
+    raw.update(runner=runner, runnerOptions={"command": command.split()})
     f.write_text(yaml.safe_dump(raw))
 
 
@@ -231,3 +231,57 @@ def test_two_agents_are_refused(repo, capsys, args):
 
 def test_an_unknown_item_is_said_to_be_unknown(repo, capsys):
     assert main(["resume", "W-nope"]) == 2 and "unknown work item" in capsys.readouterr().err
+
+
+@pytest.fixture
+def mock_run(repo, capsys, monkeypatch):
+    from psf.agents import AgentResult, MockRunner
+    real = MockRunner.run
+    monkeypatch.setattr(MockRunner, "run", lambda self, t: AgentResult(False, {}, "down") if t.role == "review" else real(self, t))
+    wid = blocked(capsys, "--runner", "mock")
+    monkeypatch.setattr(MockRunner, "run", real)
+    return wid
+
+
+def test_runner_subprocess_without_a_command_is_not_the_mock(mock_run, capsys):
+    assert main(["resume", mock_run, "--runner", "subprocess"]) == 2
+    assert "cannot tell which agent" in capsys.readouterr().err
+
+
+def test_runner_subprocess_takes_a_mock_run_to_the_command_of_the_factory(mock_run, repo, capsys):
+    pin(f"{sys.executable} -B -m psf.adapters.claude", runner="mock")
+    assert main(["resume", mock_run, "--runner", "subprocess"]) == 3
+    assert calls(repo)[-1] == "claude review"
+
+
+def test_runner_subprocess_goes_on_with_the_command_of_the_factory(repo, capsys):
+    pin(f"{sys.executable} -B -m psf.adapters.claude", runner="mock")
+    wid = blocked(capsys, "--runner", "subprocess")
+    assert main(["resume", wid]) == 2
+    assert main(["resume", wid, "--runner", "subprocess"]) == 3
+    assert calls(repo)[-1] == "claude review"
+
+
+def test_unknown_permissions_are_not_widened(repo, capsys, monkeypatch):
+    append = EventLog.append
+    with monkeypatch.context() as m:
+        m.setattr(EventLog, "append", lambda self, type_, *a, **k: None if type_ == "AgentChosen" else append(self, type_, *a, **k))
+        wid = blocked(capsys, "--harness", "claude")
+    main(["harness", "claude", "--permissions", "full"])
+    monkeypatch.setenv("PSF_PERMISSIONS", "full")
+    main(["resume", wid, "--harness", "claude"])
+    assert "agent: claude (permissions workspace)" in capsys.readouterr().out and ledger()[-1]["permissions"] == "workspace"
+    main(["unblock", wid])
+    main(["resume", wid, "--harness", "claude", "--permissions", "full"])
+    assert ledger()[-1]["permissions"] == "full"
+
+
+def test_a_harness_pinned_by_another_install_keeps_its_permissions(repo, capsys, monkeypatch):
+    other = repo / "bin" / "python3.11"
+    other.symlink_to(sys.executable)
+    pin(f"{sys.executable} -m psf.adapters.claude")
+    monkeypatch.setattr("psf.agents.sys.executable", str(other))
+    wid = blocked(capsys)
+    monkeypatch.setenv("PSF_PERMISSIONS", "full")
+    main(["resume", wid])
+    assert (ledger()[-1]["harness"], ledger()[-1]["permissions"]) == ("claude", "workspace")

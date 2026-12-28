@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import sys
@@ -145,10 +146,11 @@ HARNESSES = ("claude", "opencode", "codex")
 
 
 def built_in(factory: Any) -> tuple[str, dict[str, str]] | None:
-    """(harness, its --model and --permissions) for exactly the command psf writes itself. A wrapper around an adapter, or
-    one with other options, is the user's own command."""
+    """(harness, its --model and --permissions) for exactly the command psf writes itself, also from an install with
+    another Python. A wrapper around an adapter, or one with other options, is the user's own command."""
     cmd = [str(c) for c in factory.runner_options.get("command") or []]
-    if factory.runner == "mock" or cmd[:2] != [sys.executable, "-m"] or len(cmd) % 2 == 0:
+    if factory.runner == "mock" or len(cmd) % 2 == 0 or cmd[1:2] != ["-m"] or not (
+            cmd[0] == sys.executable or re.fullmatch(r"python[\d.]*", os.path.basename(cmd[0]))):
         return None
     harness, flags = cmd[2].removeprefix("psf.adapters."), cmd[3::2]
     if cmd[2] != f"psf.adapters.{harness}" or harness not in HARNESSES or not set(flags) <= {"--model", "--permissions"}:

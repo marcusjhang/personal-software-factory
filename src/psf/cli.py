@@ -533,19 +533,23 @@ def cmd_resume(args) -> int:
         print("--model and --permissions need --harness", file=sys.stderr)
         return 2
     used = next((e.payload for e in reversed(log.for_work(args.work_id)) if e.type == "AgentChosen"), {})
-    if mock:
-        factory.runner = "mock"
-    elif args.command:
+    if args.runner:
+        factory.runner = args.runner
+    if args.command:
         import shlex
         factory.runner, factory.runner_options["command"] = "subprocess", shlex.split(args.command)
+    elif mock:
+        pass
     elif args.harness or used.get("harness"):       # the agent of the run, not the factory default
         args.harness = args.harness or used["harness"]
         if args.harness == used.get("harness"):
             args.model = args.model or used["model"]
-        args.permissions = args.permissions or used.get("permissions")
+        args.permissions = args.permissions or used.get("permissions") or "workspace"      # never wider unless asked
         _use_harness(factory, args)
     elif used.get("runner") == "mock" and not args.runner:
         factory.runner = "mock"
+    elif used.get("runner") == "mock" and factory.runner_options.get("command"):
+        pass        # --runner subprocess: from the mock to the command in the factory file
     elif log.for_work(args.work_id) and used != agent_record(factory) and wf.fold(args.work_id).state in RESUMABLE:
         print(f"{args.work_id}: psf cannot tell which agent this run used. Resume again with the options of the run: `--harness "
               "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
@@ -571,7 +575,8 @@ def cmd_resume(args) -> int:
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
     print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest} (approved spec kept)")
-    print(f"  agent: {agent_name(factory)}")
+    permissions = agent_record(factory).get("permissions")
+    print(f"  agent: {agent_name(factory)}" + (f" (permissions {permissions})" if permissions else ""))
     _print_blocked(result)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
