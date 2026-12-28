@@ -393,8 +393,17 @@ def _supervisor(factory):
     return build_classifier(factory.classifier) if factory.supervisor_enabled else None
 
 
+def _git_error(e: subprocess.SubprocessError) -> str:
+    return "git failed: " + _printable((getattr(e, "stderr", None) or str(e))[-300:])
+
+
 def cmd_run(args) -> int:
     factory, log, wf = _load(args)
+    git_flag = "--commit" if getattr(args, "commit", False) else "--git" if args.git else ""
+    if git_flag and subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode:
+        print(f"{git_flag} needs a git repo with at least one commit: run `git init` if it is not a repo yet, commit, and run this again. "
+              "Nothing was started.", file=sys.stderr)
+        return 2
     if getattr(args, "runner", None):
         factory.runner = args.runner
     if getattr(args, "command", None):
@@ -437,6 +446,9 @@ def cmd_run(args) -> int:
     except (GateError, Fenced) as e:
         print(f"run stopped: {e}", file=sys.stderr)
         return 2
+    except subprocess.SubprocessError as e:
+        print(f"run stopped: {_git_error(e)}\n  to go on once git works: psf resume {log.last().work_id} {git_flag}", file=sys.stderr)
+        return 2
     ok, msg = log.verify_chain()
     work = result.work
     print(f"{work.id}  {work.state}  {work.goal}")
@@ -465,11 +477,15 @@ def cmd_run(args) -> int:
             branch = f"psf/{work.id}"
             key = f"{work.id}:github.pr"
 
+            why = ""
+
             def _sender():
+                nonlocal why
                 url, err = publish_draft_pr(wt, title=work.goal,
                                             body=f"Work item {work.id}\nspec {work.spec_digest}",
                                             remote=remote, repo=pr_repo)
                 if err:
+                    why = err
                     raise RuntimeError(err)
                 return {"url": url}
 
@@ -480,8 +496,10 @@ def cmd_run(args) -> int:
                 item = durability.reconcile(key, lambda: {"url": existing} if existing else None)
             if item.status != "CONFIRMED":
                 item = durability.send(key, _sender)
-            detail = item.response_digest or item.status
-            print(f"  github: draft PR {item.status} ({detail})")
+            if why:
+                print(f"  github: no draft PR: {_printable(why)}\n  the work is on branch {branch}, in {wt}", file=sys.stderr)
+            else:
+                print(f"  github: draft PR {item.status} ({item.response_digest or item.status})")
     return 0 if work.state in ("DONE", "HANDOFF") else 3
 
 
@@ -577,7 +595,9 @@ def cmd_resume(args) -> int:
     work = wf.fold(args.work_id) if log.for_work(args.work_id) else None
     had_spec = bool(work and work.approval_digest)
     supervisor = (work and work.options or {}).get("supervisor")
-    if supervisor:      # `--supervise` and `--classifier` of the run still hold
+    if args.no_supervise:
+        factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": False}
+    elif supervisor:      # `--supervise` and `--classifier` of the run still hold
         factory.classifier["provider"] = supervisor
         factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": True}
     repo = _worktree_repo(args.work_id)
@@ -593,8 +613,8 @@ def cmd_resume(args) -> int:
     except (GateError, Fenced) as e:
         print(f"{args.work_id}: {e}", file=sys.stderr)
         return 2
-    except subprocess.CalledProcessError as e:
-        print(f"{args.work_id}: git failed: {(e.stderr or '').strip()[-300:]}", file=sys.stderr)
+    except subprocess.SubprocessError as e:
+        print(f"{args.work_id}: {_git_error(e)}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     w = result.work
@@ -1173,6 +1193,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--harness", choices=["claude", "opencode", "codex"], help="go on with this agent (default: the one the run used)")
     s.add_argument("--model", help="model id for --harness")
     s.add_argument("--permissions", choices=["safe", "workspace", "full"], help="autonomy profile for --harness")
+    s.add_argument("--no-supervise", action="store_true", help="go on without the supervisor that the run or factory.yml uses")
     s.set_defaults(func=cmd_resume)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")

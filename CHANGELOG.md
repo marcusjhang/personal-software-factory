@@ -2,6 +2,22 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.16 — 2026-12-29
+
+### Changed
+- `gates` and `limits` in `factory/factory.yml` refuse a key that psf does not know, and name the nearest one. Before, `verify_commands` instead of
+  `verify_command` was ignored, so the check never ran. A file with such a key stops every command that loads it until the key is corrected.
+
+### Added
+- `psf resume --no-supervise` goes on without the supervisor that the run or the factory file uses.
+
+### Fixed
+- `psf run --git` or `--commit` in a folder without a git commit says so before any agent runs. Before, it showed a traceback after the spec. When git
+  refuses the worktree for another reason, the message has the reason and the command to go on.
+- `psf run --github` says why there is no draft PR when the push or `gh` fails, and where the work is. The exit code still tells how the run itself ended.
+- A review of more than 20,000 characters without a readable decision is BLOCKED with that limit as the reason.
+- `--command` and `cancel --reason` with bytes that are not text no longer end in an encoding error.
+
 ## 0.4.15 — 2026-12-29
 
 ### Fixed

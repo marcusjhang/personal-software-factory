@@ -7,6 +7,7 @@ missing roles, dangling prompt files, and unknown keys rather than guessing.
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ ALLOWED_TOP_KEYS = {
     "classifier",
 }
 MODES = ("hitl", "yolo")
+ALLOWED_GATE_KEYS = {"spec_approval", "verify_quorum", "verify_command", "code_review"}
+ALLOWED_LIMIT_KEYS = {"max_attempts", "max_minutes", "max_usd"}
 ALLOWED_AGENT_KEYS = {"prompt", "command", "model", "description"}
 
 
@@ -163,6 +166,15 @@ def _build(raw: dict[str, Any], path: Path) -> Factory:
     )
 
 
+def _unknown_keys(where: str, given: dict, known: set[str]) -> list[str]:
+    """A misspelt gate or limit would silently not hold, so it is an error."""
+    named = []
+    for key in sorted(str(k) for k in given if k not in known):
+        near = difflib.get_close_matches(key, sorted(known), n=1)
+        named.append(repr(key) + (f" (did you mean {near[0]!r}?)" if near else ""))
+    return [f"{where} has unknown keys: {', '.join(named)}"] if named else []
+
+
 def validate(raw: Any, *, base_dir: Path) -> list[str]:
     """Return a list of human-readable errors (empty means valid)."""
     errors: list[str] = []
@@ -204,7 +216,9 @@ def validate(raw: Any, *, base_dir: Path) -> list[str]:
     limits = raw.get("limits") or {}
     if not isinstance(limits, dict):
         errors.append("limits must be a mapping")
-    elif "max_attempts" in limits:
+        limits = {}
+    errors += _unknown_keys("limits", limits, ALLOWED_LIMIT_KEYS)
+    if "max_attempts" in limits:
         ma = limits["max_attempts"]
         # bool is an int subclass; reject non-integers without crashing.
         if not isinstance(ma, int) or isinstance(ma, bool) or ma < 1:
@@ -217,6 +231,8 @@ def validate(raw: Any, *, base_dir: Path) -> list[str]:
     gates = raw.get("gates") or {}
     if not isinstance(gates, dict):
         errors.append("gates must be a mapping")
+        gates = {}
+    errors += _unknown_keys("gates", gates, ALLOWED_GATE_KEYS)
     if "spec_approval" in gates and not isinstance(gates["spec_approval"], bool):
         errors.append("gates.spec_approval must be a boolean")
     vc = gates.get("verify_command")
