@@ -379,7 +379,7 @@ def test_hook_only_stops_pr_creation(repo):
                     'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'",
                     "gh -t it\\'s pr create -b x", 'gh --repo="$(tr -d \\"<repo.txt)" pr create', 'gh -R o/r -t say\\"hi pr create',
                     "gh -t -R pr create", "bash -c 'gh -R '\\''o/r'\\'' pr create'",
-                    '"gh" pr create', "'gh' pr create --fill", '"gh" -R o/r pr new', '"/opt/my tools/gh" pr create', "'gh' -t it\\'s pr create"):
+                    '"gh" pr create', "'gh' pr create --fill", '"gh" -R o/r pr new', '"/opt/my tools/gh" pr create', '"gh" "pr" create', '"gh" -R "a b" pr create', '"gh" pr -R o/r create', "'gh' -t it\\'s pr create"):
         assert repo.hook(command).returncode == 2, command
     assert repo.hook(f"cd {repo.root} && gh pr create", cwd=repo.tmp).returncode == 2
     assert repo.gate("hook", stdin="not json").returncode == 0
@@ -766,6 +766,7 @@ def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo):
     Path(repo.sh("git", "rev-parse", "--absolute-git-dir"), "pr-gate", repo.sh("git", "rev-parse", "HEAD"), "check.json").write_text("{")
     assert publish(repo).returncode == g.CANNOT_JUDGE
     assert repo.gh()["statuses"][-1][1] == "state=error"
+    assert "unreadable check record" in str(repo.gh()["statuses"][-1]) and str(repo.root) not in str(repo.gh()["statuses"][-1])        # public
 
 
 def test_publish_from_another_commit_leaves_the_status_alone(repo):
@@ -775,6 +776,10 @@ def test_publish_from_another_commit_leaves_the_status_alone(repo):
     repo.sh("git", "commit", "-q", "--allow-empty", "-m", "not pushed")
     p = publish(repo)
     assert p.returncode == g.CANNOT_JUDGE and "this checkout is" in p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=success"
+    fail_when("api repos/o/r/pulls/7/files")                                 # also when it cannot read all of the PR
+    p = publish(repo)
+    assert p.returncode == g.CANNOT_JUDGE and "HTTP 502" in p.stderr
     assert repo.gh()["statuses"][-1][1] == "state=success"
 
 

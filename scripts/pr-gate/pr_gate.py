@@ -426,9 +426,9 @@ def read_records(sha: str, cwd=None) -> "dict[str, dict]":
             try:
                 rec = json.loads(path.read_text(encoding="utf-8"))
             except ValueError:
-                raise GateError(f"unreadable record {path}") from None
+                raise GateError(f"unreadable {kind} record; make it again") from None
             if not isinstance(rec, dict) or rec.get("kind") != kind or rec.get("sha") != sha:
-                raise GateError(f"record {path} is for something else")
+                raise GateError(f"the {kind} record is for something else; make it again")
             out[kind] = rec
     return out
 
@@ -550,7 +550,7 @@ def cmd_publish(args) -> int:
         if pr["head"] == sha:
             post_records(repo, sha, args)
     except Exception as e:
-        replace_old_status(repo, args.pr, e)
+        replace_old_status(repo, args.pr, e, only_at=sha)
         raise
     if pr["head"] != sha:        # says nothing about the PR's commit, so its status stays
         raise GateError(f"PR #{args.pr} head is {pr['head'][:12]}, this checkout is {sha[:12]}")
@@ -615,10 +615,12 @@ def status_context(pr: dict) -> str:
     return STATUS_CONTEXT if pr["base"] == pr["default"] else f"{STATUS_CONTEXT}/{pr['base']}"
 
 
-def replace_old_status(repo: str, number: int, why: Exception) -> None:
+def replace_old_status(repo: str, number: int, why: Exception, only_at: str = "") -> None:
     """An earlier success on this commit must not outlive a judge that could not finish."""
     try:
         raw = api(f"repos/{repo}/pulls/{number}")
+        if only_at and raw["head"]["sha"] != only_at:
+            return
         where = {"base": raw["base"]["ref"], "default": raw["base"]["repo"]["default_branch"]}
         set_status(repo, raw["head"]["sha"], status_context(where), "error", f"could not judge: {why}")
     except Exception as also:

@@ -518,7 +518,7 @@ def test_the_steps_name_the_remote_that_gets_the_prs(root):
     def steps(extra=""):
         items = {i.path: i.text for i in sdlc.render(parse_adapter(starter("demo", "python", ["x"], "local") + extra))}
         assert not any("@@" in text for text in items.values())
-        return items["docs/SDLC.md"], json.loads(items["scripts/pr-gate/config.json"])
+        return items["docs/SDLC.md"] + items[".claude/skills/ship-change/SKILL.md"], json.loads(items["scripts/pr-gate/config.json"])
 
     text, config = steps()
     assert "git fetch -q origin main && git show origin/main:scripts" in text and "merge `origin/<base>`" in text
@@ -529,6 +529,9 @@ def test_the_steps_name_the_remote_that_gets_the_prs(root):
     assert "origin" not in text and config["remote"] == "deploy"
     for command in ("gh pr create --repo <owner/name>", "publish --repo <owner/name> --pr <n>", "gate --repo <owner/name> --pr <n> --status"):
         assert command in text, command
+    assert text.count("gh label create size:tiny") == text.count("gh label create size:tiny --force --repo <owner/name>") == 1
+    skill = text[text.index("name: ship-change"):]
+    assert "gh pr create --repo <owner/name>" in skill and "publish --repo <owner/name> --pr <n>" in skill
 
 
 @pytest.mark.parametrize("remote", ["-x", "a b", "a;b", "$(x)", "a..b", "3", "[origin]", "''", "a/"])
