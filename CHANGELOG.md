@@ -2,6 +2,21 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.7 — 2026-12-28
+
+### Fixed
+- `psf resume` goes on with the agent of the run. Before, it forgot `--harness` and used the factory default. When that was the built-in mock, which
+  approves whatever it is given, a change could end DONE without a real build check or review.
+- It keeps the model and permissions of the run, also when they came from `PSF_MODEL` and `PSF_PERMISSIONS`. Changing the harness keeps the permissions.
+  A run that had no model takes `PSF_MODEL` if it is set when you resume.
+- If psf cannot tell the agent (a run from before this version, or one with your own `--command` that the factory file does not have), it asks for it.
+  Of your own command the ledger keeps only a digest.
+
+### Added
+- `psf resume --harness claude|opencode|codex [--model M] [--permissions P]` goes on with another agent. The output names the agent and its permissions.
+  Permissions that psf does not know are `workspace` unless you give `--permissions`, whatever the factory file or `PSF_PERMISSIONS` says.
+  Two agents at once (`--harness` with `--command`, for example) are refused.
+
 ## 0.4.6 — 2026-12-28
 
 ### Fixed

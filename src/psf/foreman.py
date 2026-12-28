@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agents import AgentResult, AgentTask, Runner, build_runner
+from .agents import AgentResult, AgentTask, Runner, agent_record, build_runner
 from .durability import Fenced, owner_alive, owner_name
 from .classifier import Classifier, build_classifier
 from .schema import Factory
@@ -56,6 +56,7 @@ class Foreman:
             repo: str | Path | None = None, use_git: bool = False, finish: bool = True,
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
+        self._log_agent(work.id)
         self._acquire(work.id)
         try:
             return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
@@ -86,6 +87,10 @@ class Foreman:
             held = self.durability.lease(work_id) or {}
             raise GateError(f"{work_id} is already leased by {held.get('owner', 'another worker')}")
         self._lease = (owner, epoch)
+
+    def _log_agent(self, work_id: str) -> None:
+        """Which agent does this run, so that `psf resume` goes on with the same one."""
+        self.wf.log.append("AgentChosen", agent_record(self.factory), actor="foreman", work_id=work_id)
 
     def _hold(self, work_id: str) -> None:
         """Renew the lease before a write; a worker that lost it is fenced off."""
@@ -166,6 +171,7 @@ class Foreman:
             self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],
                                                "workspace_kept": have_wt},
                                actor="foreman", work_id=work_id)
+            self._log_agent(work_id)
             if work.state == "READY":
                 work = self.wf.transition(work, "BUILD", actor="foreman", reason="resume")
             elif work.state in ("VERIFY", "REVIEW") and (not have_wt or self._last_build_failed(work_id)):

@@ -121,7 +121,8 @@ psf run --git --harness claude "your goal here"
 psf run --commit --harness claude "your goal here"
 
 # A run that died (closed terminal, crash, reboot) mid BUILD/VERIFY/REVIEW:
-# `psf audit` lists it under state.orphaned; resume it with the approved spec kept.
+# `psf audit` lists it under state.orphaned; resume it with the approved spec kept
+# and the same agent (another one: add --harness; your own --command must be given again).
 psf resume <id> --commit
 
 # opencode + DeepSeek (any opencode model)
