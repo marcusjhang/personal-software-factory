@@ -124,7 +124,7 @@ def build_prompt(task: dict) -> str:
     if ctx.get("acceptance"):
         parts.append("Acceptance: " + json.dumps(ctx["acceptance"])[:1500])
     if task.get("feedback"):
-        parts.append("Prior feedback: " + "; ".join(map(str, task["feedback"]))[:1500])
+        parts.append("Prior feedback: " + "; ".join(map(str, task["feedback"]))[:8000])
     if role == "triage":
         parts.append('End with exactly one JSON line: {"decision":"spec"} (or "reject").')
     elif role == "spec":
