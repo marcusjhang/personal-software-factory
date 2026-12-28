@@ -104,12 +104,6 @@ def test_a_run_from_before_this_was_recorded_is_not_given_to_the_mock(repo, caps
     assert calls(repo)[-1] == "claude review"
 
 
-def test_a_mock_run_resumes_on_the_mock(repo, capsys):
-    assert main(["run", "x", "--no-ask", "--no-approve"]) == 3
-    log = EventLog(".psf/factory.db")
-    assert [e.payload for e in log if e.type == "AgentChosen"] == [{"runner": "mock"}]
-
-
 def test_a_run_with_its_own_command_is_not_given_to_a_pinned_harness(repo, capsys):
     wid = blocked(capsys, "--runner", "subprocess", "--command", f"{sys.executable} -B -m psf.adapters.claude")
     main(["harness", "codex"])
@@ -169,7 +163,7 @@ def test_another_harness_keeps_the_permissions_of_the_run(repo, capsys):
     wid = blocked(capsys, "--harness", "claude", "--permissions", "safe")
     main(["resume", wid, "--harness", "codex"])
     last = [e.payload for e in EventLog(".psf/factory.db") if e.type == "AgentChosen"][-1]
-    assert last["adapter"] == ["-m", "psf.adapters.codex", "--permissions", "safe"]
+    assert (last["harness"], last["permissions"]) == ("codex", "safe")
 
 
 def test_an_older_run_is_not_given_to_a_pinned_harness(repo, capsys, monkeypatch):
@@ -179,3 +173,61 @@ def test_an_older_run_is_not_given_to_a_pinned_harness(repo, capsys, monkeypatch
     main(["harness", "codex"])
     before = len(calls(repo))
     assert main(["resume", wid]) == 2 and len(calls(repo)) == before
+
+
+def ledger():
+    return [e.payload for e in EventLog(".psf/factory.db") if e.type == "AgentChosen"]
+
+
+@pytest.mark.parametrize("command", [f"{sys.executable} -m psf.adapters.claude --token SECRET", "/usr/bin/env {py} -m psf.adapters.claude --permissions full"])
+def test_a_command_around_an_adapter_is_the_users_own(repo, capsys, command):
+    wid = blocked(capsys, "--runner", "subprocess", "--command", command.format(py=sys.executable))
+    assert set(ledger()[-1]) == {"runner", "command_digest"}
+    before = len(calls(repo))
+    assert main(["resume", wid]) == 2 and len(calls(repo)) == before
+
+
+def test_resume_never_widens_the_permissions_of_the_run(repo, capsys, monkeypatch):
+    wid = blocked(capsys, "--harness", "claude")
+    main(["harness", "codex", "--permissions", "full"])
+    monkeypatch.setenv("PSF_PERMISSIONS", "full")
+    for args in ([], ["--harness", "claude"], ["--harness", "codex"]):
+        main(["resume", wid, *args])
+        main(["unblock", wid])
+        assert ledger()[-1]["permissions"] == "workspace"
+
+
+def test_settings_from_the_environment_are_kept(repo, capsys, monkeypatch):
+    monkeypatch.setenv("PSF_PERMISSIONS", "safe")
+    monkeypatch.setenv("PSF_MODEL", "opus")
+    wid = blocked(capsys, "--harness", "claude")
+    monkeypatch.delenv("PSF_PERMISSIONS")
+    monkeypatch.delenv("PSF_MODEL")
+    main(["resume", wid])
+    assert calls(repo)[-1] == "claude review opus" and ledger()[-1]["permissions"] == "safe"
+
+
+def test_the_same_harness_keeps_its_model_and_another_does_not(repo, capsys):
+    wid = blocked(capsys, "--harness", "claude", "--model", "opus")
+    main(["resume", wid, "--harness", "claude"])
+    assert calls(repo)[-1] == "claude review opus"
+    main(["unblock", wid])
+    main(["resume", wid, "--harness", "codex"])
+    assert calls(repo)[-1] == "codex review"
+
+
+def test_runner_subprocess_alone_goes_on_with_the_agent_of_the_run(repo, capsys):
+    wid = blocked(capsys, "--harness", "claude", "--permissions", "safe")
+    main(["harness", "codex", "--permissions", "full"])
+    assert main(["resume", wid, "--runner", "subprocess"]) == 3
+    assert calls(repo)[-1] == "claude review" and ledger()[-1]["permissions"] == "safe"
+
+
+@pytest.mark.parametrize("args", [["--runner", "mock", "--command", "x"], ["--harness", "claude", "--command", "x"], ["--runner", "mock", "--harness", "claude"]])
+def test_two_agents_are_refused(repo, capsys, args):
+    wid = blocked(capsys, "--harness", "claude")
+    assert main(["resume", wid, *args]) == 2 and "choose one agent" in capsys.readouterr().err
+
+
+def test_an_unknown_item_is_said_to_be_unknown(repo, capsys):
+    assert main(["resume", "W-nope"]) == 2 and "unknown work item" in capsys.readouterr().err

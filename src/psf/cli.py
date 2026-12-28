@@ -525,27 +525,31 @@ def cmd_resume(args) -> int:
     from .foreman import RESUMABLE
 
     factory, log, wf = _load(args)
+    mock = args.runner == "mock"
+    if bool(args.harness) + bool(args.command) + mock > 1:
+        print("choose one agent: --harness, --command or --runner mock", file=sys.stderr)
+        return 2
     if (args.model or args.permissions) and not args.harness:
         print("--model and --permissions need --harness", file=sys.stderr)
         return 2
     used = next((e.payload for e in reversed(log.for_work(args.work_id)) if e.type == "AgentChosen"), {})
-    adapter = used.get("adapter") or []
-    if args.runner or args.command or args.harness:
-        factory.runner = args.runner or "subprocess"
-        if args.command:
-            import shlex
-            factory.runner_options["command"] = shlex.split(args.command)
-        if "--permissions" in adapter:
-            factory.runner_options["permissions"] = adapter[adapter.index("--permissions") + 1]
-        _use_harness(factory, args)
-    elif adapter:       # the agent of the run, not the factory default
-        factory.runner = "subprocess"
-        factory.runner_options["command"] = [sys.executable, *adapter]
-    elif used.get("runner") == "mock":
+    if mock:
         factory.runner = "mock"
-    elif used != agent_record(factory) and wf.fold(args.work_id).state in RESUMABLE:
-        print(f"{args.work_id}: psf cannot tell which agent this run used. Name it: "
-              f"`psf resume {args.work_id} --harness claude|opencode|codex`, or `--command \"...\"` for your own", file=sys.stderr)
+    elif args.command:
+        import shlex
+        factory.runner, factory.runner_options["command"] = "subprocess", shlex.split(args.command)
+    elif args.harness or used.get("harness"):       # the agent of the run, not the factory default
+        args.harness = args.harness or used["harness"]
+        if args.harness == used.get("harness"):
+            args.model = args.model or used["model"]
+        args.permissions = args.permissions or used.get("permissions")
+        _use_harness(factory, args)
+    elif used.get("runner") == "mock" and not args.runner:
+        factory.runner = "mock"
+    elif log.for_work(args.work_id) and used != agent_record(factory) and wf.fold(args.work_id).state in RESUMABLE:
+        print(f"{args.work_id}: psf cannot tell which agent this run used. Resume again with the options of the run: `--harness "
+              "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
+              "Add `--commit` if the run had it.", file=sys.stderr)
         return 2
     repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))

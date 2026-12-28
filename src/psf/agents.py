@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -140,24 +141,39 @@ class SubprocessRunner:
         )
 
 
+HARNESSES = ("claude", "opencode", "codex")
+
+
+def built_in(factory: Any) -> tuple[str, dict[str, str]] | None:
+    """(harness, its --model and --permissions) for exactly the command psf writes itself. A wrapper around an adapter, or
+    one with other options, is the user's own command."""
+    cmd = [str(c) for c in factory.runner_options.get("command") or []]
+    if factory.runner == "mock" or cmd[:2] != [sys.executable, "-m"] or len(cmd) % 2 == 0:
+        return None
+    harness, flags = cmd[2].removeprefix("psf.adapters."), cmd[3::2]
+    if cmd[2] != f"psf.adapters.{harness}" or harness not in HARNESSES or not set(flags) <= {"--model", "--permissions"}:
+        return None
+    return harness, dict(zip(flags, cmd[4::2]))
+
+
 def agent_name(factory: Any) -> str:
     """`mock`, the harness of a built-in adapter (`claude`), or `own command`."""
     if factory.runner == "mock":
         return "mock"
-    cmd = factory.runner_options.get("command") or []
-    if len(cmd) > 2 and cmd[1] == "-m" and str(cmd[2]).startswith("psf.adapters."):
-        return str(cmd[2]).removeprefix("psf.adapters.")
-    return "own command"
+    known = built_in(factory)
+    return known[0] if known else "own command"
 
 
 def agent_record(factory: Any) -> dict[str, Any]:
     """What the ledger keeps about the agent. Of a command of the user's own only a digest: it may hold a secret."""
     if factory.runner == "mock":
         return {"runner": "mock"}
-    cmd = [str(c) for c in factory.runner_options.get("command") or []]
-    if agent_name(factory) != "own command":
-        return {"runner": "subprocess", "adapter": cmd[1:]}
-    return {"runner": "subprocess", "command_digest": digest(cmd)}
+    known = built_in(factory)
+    if not known:
+        return {"runner": "subprocess", "command_digest": digest([str(c) for c in factory.runner_options.get("command") or []])}
+    # The adapter reads these two from the environment when they are not given, and that may differ at the resume.
+    options = {"--permissions": os.environ.get("PSF_PERMISSIONS") or "workspace", "--model": os.environ.get("PSF_MODEL", ""), **known[1]}
+    return {"runner": "subprocess", "harness": known[0], "permissions": options["--permissions"], "model": options["--model"]}
 
 
 def build_runner(factory: Any) -> Runner:
