@@ -41,7 +41,7 @@
     },
     "scripts/pr-gate/pr_gate.py": {
       "owner": "vendored",
-      "sha256": "6520e7fdad8c2d633d1b398f517d85d03864aabb3d9017411a70588ff7ddb075"
+      "sha256": "27d1237e1cdcfa3c581e8eef87b983672f7c26aeb14b5e118effb6c1aee4370c"
     },
     "scripts/pr-gate/release.py": {
       "owner": "vendored",

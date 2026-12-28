@@ -662,7 +662,8 @@ def is_pr_create(command: str) -> bool:
                 todo.append((found.end(), after_pr))
             if value and (takes_value or value[1].strip("\"'")[:1] != "-"):
                 todo.append((value.end(), after_pr))
-    return False
+    # Words with escaped quotes defeat the reader above; this plain pattern takes any text as a word.
+    return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", text) is not None
 
 
 def first_cd(command: str) -> str:

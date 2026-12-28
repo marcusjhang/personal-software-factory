@@ -375,7 +375,9 @@ def test_hook_only_stops_pr_creation(repo):
                     "gh \\\n  -Ro/r pr create", 'gh "-Ro/r" pr create', "gh -R 'o/r' pr create",
                     'gh --repo "$(git remote get-url origin)" pr create', 'gh --repo="$(git remote get-url origin)" pr create',
                     'gh -R "$OWNER"/repo pr create', 'gh --repo "$OWNER"/repo pr new', "gh -R 'o'/r pr create",
-                    'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'"):
+                    'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'",
+                    "gh -t it\\'s pr create -b x", 'gh --repo="$(tr -d \\"<repo.txt)" pr create', 'gh -R o/r -t say\\"hi pr create',
+                    "gh -t -R pr create", "bash -c 'gh -R '\\''o/r'\\'' pr create'"):
         assert repo.hook(command).returncode == 2, command
     assert repo.hook(f"cd {repo.root} && gh pr create", cwd=repo.tmp).returncode == 2
     assert repo.gate("hook", stdin="not json").returncode == 0
