@@ -129,6 +129,8 @@ class SubprocessRunner:
         try:
             data = json.loads(proc.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("output") or {}, dict):
             return AgentResult(False, {"raw": proc.stdout[:2000]}, summary="unparseable agent output")
         return AgentResult(
             ok=bool(data.get("ok", False)),

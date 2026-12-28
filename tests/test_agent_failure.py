@@ -89,3 +89,67 @@ def test_a_review_that_crashes_on_resume_says_so(repo, capsys):
     capsys.readouterr()
     assert main(["resume", item["id"], "--runner", "subprocess", "--command", f"{sys.executable} {repo / 'agent.py'}"]) == 3
     assert "the review agent failed" in capsys.readouterr().err
+
+
+def resume(repo, item, *args):
+    assert main(["unblock", item["id"]]) == 0
+    return main(["resume", item["id"], "--runner", "subprocess", "--command", f"{sys.executable} {repo / 'agent.py'}", *args])
+
+
+HALF = "pathlib.Path(task['workspace'], 'feature.txt').write_text('HALF'); " + CRASH
+
+
+@pytest.fixture
+def git_repo(repo):
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+    return repo
+
+
+def test_a_half_build_is_never_accepted_on_resume(git_repo, capsys):
+    code, item, _, _ = run(git_repo, capsys, "implement", how=HALF, args=["--commit"])
+    assert (code, item["state"]) == (3, "BLOCKED")
+    for _ in range(2):
+        assert resume(git_repo, item, "--commit") == 3
+        assert "the last build failed" in capsys.readouterr().err
+    assert "verify" not in (git_repo / "seen").read_text()
+    assert not subprocess.run(["git", "log", "--oneline", f"psf/{item['id']}", "--", "feature.txt"], capture_output=True, text=True).stdout
+
+
+def test_a_run_killed_after_a_failed_build_builds_again(git_repo, capsys, monkeypatch):
+    from psf.state import Workflow
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(Workflow, "record_verification", killed)
+        with pytest.raises(KeyboardInterrupt):
+            run(git_repo, capsys, "implement", times=1, how=HALF, args=["--git"])
+    capsys.readouterr()
+    main(["status", "--json"])
+    item = json.loads(capsys.readouterr().out)[-1]
+    assert item["state"] == "VERIFY"
+    assert main(["resume", item["id"], "--runner", "subprocess", "--command", f"{sys.executable} {git_repo / 'agent.py'}"]) == 0
+    assert (git_repo / "seen").read_text().split() == ["triage", "spec", "implement", "implement", "verify", "verify", "review"]
+
+
+@pytest.mark.parametrize("answer", ["5", "[]", '"x"', "null", '{"ok": true, "output": 5}'])
+def test_an_answer_of_the_wrong_shape_is_a_failure(repo, capsys, answer):
+    code, item, text, _ = run(repo, capsys, "implement", how=f"print({answer!r}); sys.exit()")
+    assert (code, item["state"]) == (3, "BLOCKED") and "unparseable agent output" in text
+
+
+def test_audit_accepts_an_unblocked_item_and_only_to_where_it_was(git_repo, capsys):
+    from psf.audit import audit_ledger
+    from psf.events import EventLog
+    from psf.state import Workflow
+
+    _, item, _, _ = run(git_repo, capsys, "review", times=1, args=["--git"])
+    assert resume(git_repo, item) == 0
+    log = EventLog(".psf/factory.db")
+    result = {c.name: c.status for c in audit_ledger(log, Workflow(log))}
+    assert result["state.illegal_transitions"] == "ok"
+    log.append("StateChanged", {"from": "DONE", "to": "BLOCKED", "reason": ""}, actor="x", work_id=item["id"])
+    log.append("StateChanged", {"from": "BLOCKED", "to": "REVIEW", "reason": ""}, actor="x", work_id=item["id"])
+    result = {c.name: c.status for c in audit_ledger(log, Workflow(log))}
+    assert result["state.illegal_transitions"] == "fail"

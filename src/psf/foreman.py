@@ -139,6 +139,10 @@ class Foreman:
         work = self.wf.transition(work, "BUILD", actor="foreman")
         return self._deliver(work, goal, ws, use_git=use_git, finish=finish, commit=commit)
 
+    def _last_build_failed(self, work_id: str) -> bool:
+        builds = [e for e in self.wf.log.for_work(work_id) if e.type == "BuildCompleted"]
+        return bool(builds) and builds[-1].payload.get("ok") is False
+
     def resume(self, work_id: str, *, repo: str | Path | None = None, use_git: bool = False,
                finish: bool = True, commit: bool = False) -> RunResult:
         """Continue an interrupted item from where it stopped (READY, BUILD, VERIFY or
@@ -164,17 +168,18 @@ class Foreman:
                                actor="foreman", work_id=work_id)
             if work.state == "READY":
                 work = self.wf.transition(work, "BUILD", actor="foreman", reason="resume")
-            elif work.state in ("VERIFY", "REVIEW") and not have_wt:
-                # The built artifact lived in a workspace that is gone: rebuild it,
-                # but only within the retry budget.
+            elif work.state in ("VERIFY", "REVIEW") and (not have_wt or self._last_build_failed(work_id)):
+                # The built artifact lived in a workspace that is gone, or the build never
+                # finished: rebuild it, but only within the retry budget.
+                why = "the last build failed" if have_wt else "workspace lost"
                 if work.attempts >= work.max_attempts:
                     work = self.wf.transition(work, "BLOCKED", actor="foreman",
-                                              reason="resume: workspace lost and retry budget exhausted")
+                                              reason=f"resume: {why} and retry budget exhausted; start a new run")
                     if not use_git:
                         ws.cleanup()
-                    return RunResult(work, findings=["workspace lost and retry budget exhausted"])
+                    return RunResult(work, findings=[f"{why} and retry budget exhausted; start a new run"])
                 work = self.wf.transition(work, "BUILD", actor="foreman",
-                                          reason="resume: workspace lost; rebuild")
+                                          reason=f"resume: {why}; rebuild")
             findings: list[str] = []
             v = work.verification or {}
             if work.state == "BUILD" and v and not v.get("passed"):

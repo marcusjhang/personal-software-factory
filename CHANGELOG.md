@@ -9,6 +9,9 @@ A crashed agent no longer counts as finished work. The SDLC template is unchange
 ### Fixed
 - `psf run` ended DONE with exit 0 when the spec, implement or review agent crashed or answered `ok: false`. Now a failed build is a failed
   attempt: it is not verified, and the next attempt gets the reason. A failed spec or review ends BLOCKED.
+- `psf resume` builds again after a failed build; it no longer verifies the half-finished files. Without retries left it stays BLOCKED.
+- An agent answer that is JSON but not an object is a failure, not a traceback.
+- `psf audit` no longer reports an unblocked item as an illegal transition.
 - A failed verifier fails the check also when its output says `passed: true`.
 - `psf run` and `psf resume` print which agent failed and why. After a failed review, `psf unblock` and `psf resume` continue with the same build
   when the run used `--git`.
