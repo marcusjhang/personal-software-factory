@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASED = "v0.4.0"
+RELEASED = "v0.4.1"
 CHECKS = {
     "web": "npm run -s check",
     "python": "python3 -m unittest discover -s tests",

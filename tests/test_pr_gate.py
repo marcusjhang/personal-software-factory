@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -366,13 +367,25 @@ def test_results_need_a_clean_commit_and_real_evidence(repo):
 
 
 def test_hook_only_stops_pr_creation(repo):
-    for command in ("ls", "gh pr view 3", "gh pr list", "echo hi"):
+    for command in ("ls", "gh pr view 3", "gh pr list", "echo hi", "gh -Ro/r pr list", "gh pr -R o/r view 3", "gh pr -R new view 3"):
         assert repo.hook(command).returncode == 0, command
     for command in ("gh pr create", "gh  pr  new --fill", "git push && gh pr create", "gh -R o/r pr create",
-                    "gh pr create --label size:tiny"):
+                    "gh pr create --label size:tiny", "gh -Ro/r pr create", "gh -R=o/r pr create", "gh --repo=o/r pr new",
+                    "gh pr -Ro/r create", "gh pr -R o/r create", "gh pr --repo=o/r new", "gh pr \\\n  create --fill",
+                    "gh \\\n  -Ro/r pr create", 'gh "-Ro/r" pr create', "gh -R 'o/r' pr create",
+                    'gh --repo "$(git remote get-url origin)" pr create', 'gh --repo="$(git remote get-url origin)" pr create',
+                    'gh -R "$OWNER"/repo pr create', 'gh --repo "$OWNER"/repo pr new', "gh -R 'o'/r pr create",
+                    'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'"):
         assert repo.hook(command).returncode == 2, command
     assert repo.hook(f"cd {repo.root} && gh pr create", cwd=repo.tmp).returncode == 2
     assert repo.gate("hook", stdin="not json").returncode == 0
+
+
+@pytest.mark.parametrize("words", ['"-a" ', "-a b ", "-R 'a' ", '-R "a ', "pr -a ", "gh -a pr -a ", "gh -a "])
+def test_the_hook_reads_a_long_command_quickly(words):
+    start = time.monotonic()
+    g.is_pr_create("gh " + words * 2000 + "x")
+    assert time.monotonic() - start < 2
 
 
 def test_an_incomplete_file_list_stops_the_gate(repo):
