@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -440,6 +441,22 @@ def report(rec: dict, cfg: dict) -> int:
     return 1 if problem else 0
 
 
+def output_of(p: subprocess.Popen):
+    """What a command prints, until it ends. A server or other process it leaves running keeps the pipe open; do not wait for that."""
+    fd, stop = p.stdout.fileno(), None
+    while stop is None or time.monotonic() < stop:
+        if stop is None and p.poll() is not None:
+            stop = time.monotonic() + 5            # what it printed is already in the pipe; the limit is for a chatty leftover
+        if select.select([fd], [], [], 0.5)[0]:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                return
+            yield chunk
+        elif stop is not None:
+            break
+    print("pr-gate: the command ended, but a process it started is still running; not waiting for it", flush=True)
+
+
 def cmd_run_check(_args) -> int:
     cfg, sha = local_config(), clean_head()
     adapter = top() / "sdlc.yml"
@@ -453,9 +470,9 @@ def cmd_run_check(_args) -> int:
         # Python's cache folders would make the commit look changed in a repo that does not ignore them.
         p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        for line in p.stdout:
-            log.update(line)
-            sys.stdout.buffer.write(line)
+        for chunk in output_of(p):
+            log.update(chunk)
+            sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
         if p.wait() != 0:
             failed = command
