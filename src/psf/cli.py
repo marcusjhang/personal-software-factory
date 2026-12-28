@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import subprocess
@@ -386,6 +387,12 @@ def _use_harness(factory, args) -> None:
         factory.runner_options["command"] = cmd
 
 
+def _supervisor(factory):
+    from .classifier import build_classifier
+
+    return build_classifier(factory.classifier) if factory.supervisor_enabled else None
+
+
 def cmd_run(args) -> int:
     factory, log, wf = _load(args)
     if getattr(args, "runner", None):
@@ -413,10 +420,7 @@ def cmd_run(args) -> int:
         factory.classifier.setdefault("supervisor", {})["enabled"] = True
 
     _use_harness(factory, args)
-
-    from .classifier import build_classifier
-
-    classifier = build_classifier(factory.classifier) if factory.supervisor_enabled else None
+    classifier = _supervisor(factory)
 
     repo = Path.cwd()
     from .durability import Durability
@@ -570,7 +574,12 @@ def cmd_resume(args) -> int:
               "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
               "Add `--commit` if the run had it.", file=sys.stderr)
         return 2
-    had_spec = bool(log.for_work(args.work_id)) and bool(wf.fold(args.work_id).approval_digest)
+    work = wf.fold(args.work_id) if log.for_work(args.work_id) else None
+    had_spec = bool(work and work.approval_digest)
+    supervisor = (work and work.options or {}).get("supervisor")
+    if supervisor:      # `--supervise` and `--classifier` of the run still hold
+        factory.classifier["provider"] = supervisor
+        factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": True}
     repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
@@ -579,7 +588,7 @@ def cmd_resume(args) -> int:
                    or (repo / ".psf" / "worktrees" / args.work_id).exists())
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     try:
-        result = Foreman(factory, wf, durability=durability).resume(
+        result = Foreman(factory, wf, durability=durability, classifier=_supervisor(factory)).resume(
             args.work_id, repo=repo, use_git=use_git, finish=True, commit=commit)
     except (GateError, Fenced) as e:
         print(f"{args.work_id}: {e}", file=sys.stderr)
@@ -1323,6 +1332,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")        # a terminal without a character shows "?"; the command goes on
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

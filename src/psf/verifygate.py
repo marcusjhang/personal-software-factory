@@ -38,7 +38,7 @@ def run(ws: str | Path, command: str, *, env: dict | None = None, timeout: int =
     e = {**os.environ, **(env or {})}
     try:
         p = subprocess.run(shlex.split(command), cwd=str(ws), capture_output=True,
-                           text=True, timeout=timeout, env=e)
+                           text=True, errors="replace", timeout=timeout, env=e)
         return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
     except (OSError, subprocess.SubprocessError) as exc:  # noqa: BLE001
         return 127, f"error: {exc}"

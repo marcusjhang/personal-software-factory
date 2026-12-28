@@ -9,9 +9,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 GENESIS_HASH = "sha256:genesis"
+
+
+def clean_text(value: Any) -> Any:
+    """Text from outside, also inside lists and mappings, with a replacement for each half of a character that UTF-8 lacks.
+    JSON can carry one ("\\ud800") and so can a command line, but the ledger cannot store it."""
+    if isinstance(value, str):
+        return re.sub("[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, list):
+        return [clean_text(v) for v in value]
+    if isinstance(value, dict):
+        return {clean_text(k): clean_text(v) for k, v in value.items()}
+    return value
 
 
 def canonical_bytes(obj: Any) -> bytes:

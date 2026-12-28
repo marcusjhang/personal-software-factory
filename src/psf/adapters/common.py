@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 
+from ..canonical import clean_text
+
 DEFAULT_MODEL = {
     "claude": "sonnet",
     "opencode": "deepseek/deepseek-flash",
@@ -84,7 +86,7 @@ def review_decision(text: str):
         if end == len(tail):
             decision = decision_word(data.get("decision"))
             before = text[:len(text) - end + start.start()]
-            if not decision or decision == "approve" and re.search(r"""["']decision["']\s*:""", before, re.I):
+            if not decision or decision == "approve" and re.search(r"""["']decision\\*["']\s*:""", before, re.I):
                 return None
             return {**data, "decision": decision}
     return None
@@ -112,6 +114,42 @@ def tree_digest(ws: str):
     return "sha256:" + hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(), list(files)
 
 
+def clip(text: str, size: int) -> str:
+    """At most `size` characters of the text: its start, how much was cut, and its end, where errors name their cause."""
+    if len(text) <= size:
+        return text
+    keep = max(size - 40, 0)        # room for the mark
+    head = keep // 2
+    return f"{text[:head]} [... {len(text) - keep} characters cut ...] {text[len(text) - (keep - head):]}"
+
+
+FEEDBACK_SIZE, FEEDBACK_SHARE = 8000, 400        # the share a long item always gets, so that its cut text still says something
+_FIRST = re.compile(r"verify_command failed|the \w+ agent failed: |the review asked for changes: ")
+
+
+def feedback_text(items: list) -> str:
+    """The feedback in its own order. When it is too long, a short item stays whole and the long ones share the rest, so
+    long notes never push out a test failure. With too many items the failures are kept first and advice is left out first."""
+    texts = [str(i) for i in items]
+    if len("; ".join(texts)) <= FEEDBACK_SIZE:
+        return "; ".join(texts)
+    ranked = sorted(range(len(texts)), key=lambda i: 0 if _FIRST.match(texts[i]) else 2 if texts[i].lower().startswith("advisory") else 1)
+    room, kept, sizes = FEEDBACK_SIZE - 40, [], {}
+    for i in ranked:
+        least = min(len(texts[i]), FEEDBACK_SHARE) + 2
+        if least > room:
+            break
+        kept.append(i)
+        room -= least
+    kept, left_out = sorted(kept), len(texts) - len(kept)
+    room = FEEDBACK_SIZE - 40 - 2 * len(kept)
+    for n, i in enumerate(sorted(kept, key=lambda i: len(texts[i]))):        # shortest first: what it does not use goes to the rest
+        sizes[i] = min(len(texts[i]), room // (len(kept) - n))
+        room -= sizes[i]
+    out = [clip(texts[i], sizes[i]) for i in kept]
+    return "; ".join(out + ([f"[{left_out} more findings left out]"] if left_out > 0 else []))
+
+
 def build_prompt(task: dict) -> str:
     """Compose the role prompt: factory prompt (if provided) + goal + context."""
     role = task["role"]
@@ -120,11 +158,11 @@ def build_prompt(task: dict) -> str:
     base = (ctx.get("prompt") or "").strip() or f"You are the {role.upper()} agent in a software factory."
     parts = [base, f"Goal: {goal}"]
     if ctx.get("spec"):
-        parts.append("Spec: " + json.dumps(ctx["spec"])[:2000])
+        parts.append("Spec: " + clip(json.dumps(ctx["spec"]), 2000))
     if ctx.get("acceptance"):
-        parts.append("Acceptance: " + json.dumps(ctx["acceptance"])[:1500])
+        parts.append("Acceptance: " + clip(json.dumps(ctx["acceptance"]), 1500))
     if task.get("feedback"):
-        parts.append("Prior feedback: " + "; ".join(map(str, task["feedback"]))[:8000])
+        parts.append("Prior feedback: " + feedback_text(task["feedback"]))
     if role == "triage":
         parts.append('End with exactly one JSON line: {"decision":"spec"} (or "reject").')
     elif role == "spec":
@@ -138,7 +176,8 @@ def build_prompt(task: dict) -> str:
     elif role == "implement":
         parts.append("Make the smallest correct change in the current directory. Do not commit. "
                      "End with a line: SUMMARY: <one sentence>.")
-    return "\n\n".join(parts)
+    # A command line cannot carry a NUL.
+    return clean_text("\n\n".join(parts)).replace("\0", " ")
 
 
 def command(harness: str, prompt: str, ws: str, model: str | None,
@@ -190,9 +229,9 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
         os.close(fd)
         try:
             cmd = command(harness, prompt, ws, model, out_file=out_file, permissions=permissions)
-            p = runner(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=ws)
+            p = runner(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=ws)
             try:
-                out = pathlib.Path(out_file).read_text().strip()
+                out = pathlib.Path(out_file).read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
                 out = ""
             return ws, p.returncode, out or (p.stdout or "").strip(), (p.stderr or "").strip()
@@ -202,7 +241,7 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
             except OSError:
                 pass
     cmd = command(harness, prompt, ws, model, permissions=permissions)
-    p = runner(cmd, capture_output=True, text=True, timeout=timeout, cwd=ws)
+    p = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=ws)
     out = (p.stdout or "").strip()
     if harness == "claude":
         # `--output-format json` wraps the agent's final text in {"result": ...}

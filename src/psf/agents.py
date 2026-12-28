@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from .canonical import digest, digest_bytes
+from .canonical import clean_text, digest, digest_bytes
 
 
 @dataclass
@@ -118,7 +118,7 @@ class SubprocessRunner:
             raise RuntimeError("subprocess runner has no command configured")
         try:
             proc = subprocess.run(command, input=json.dumps(task.to_dict()),
-                                  capture_output=True, text=True, timeout=self.timeout,
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
                                   env=self.env)
         except FileNotFoundError:
             return AgentResult(False, {}, summary=f"harness command not found: {command[0]}")
@@ -129,8 +129,8 @@ class SubprocessRunner:
         if proc.returncode != 0:
             return AgentResult(False, {"returncode": proc.returncode}, summary=proc.stderr.strip()[-2000:] or f"exit code {proc.returncode}, no message")
         try:
-            data = json.loads(proc.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
+            data = clean_text(json.loads(proc.stdout.strip().splitlines()[-1]))
+        except (ValueError, IndexError, RecursionError):
             data = None
         if not isinstance(data, dict) or not isinstance(data.get("output") or {}, dict):
             return AgentResult(False, {"raw": proc.stdout[:2000]}, summary="unparseable agent output")
