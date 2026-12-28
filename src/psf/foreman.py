@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .adapters.common import decision_word
 from .agents import AgentResult, AgentTask, Runner, agent_record, build_runner
 from .durability import Fenced, owner_alive, owner_name
 from .classifier import Classifier, build_classifier
@@ -279,12 +280,15 @@ class Foreman:
                                                    context={"artifact": work.artifact_digest,
                                                             "spec": work.spec,
                                                             "prompt": self._role_prompt("review")}))
+                decision = decision_word(review.output.get("decision"))
+                if review.ok and not decision:
+                    said = str(review.output.get("decision"))[:60]
+                    review = AgentResult(False, review.output, summary=f"no clear decision in the review (decision: {said}): {str(review.summary)[-200:]}")
                 if not review.ok:
                     self._hold(work.id)
                     findings.append(agent_failure("review", review))
                     work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=findings[-1])
                     break
-                decision = review.output.get("decision", "approve")
                 notes = str(review.output.get("notes", "") or "").strip()
                 blocking = bool(review.output.get("blocking", False))
                 # Review is ADVISORY by default: it only blocks when it explicitly

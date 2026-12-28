@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -43,6 +44,57 @@ def test_a_claude_report_without_a_result_is_an_empty_answer(capsys, tmp_path, r
 def test_a_claude_report_without_a_result_keeps_its_error(capsys, tmp_path, role, rc):
     got = answer(capsys, tmp_path, role, {"type": "result", "is_error": True, "errors": ["529 overloaded"]}, rc=rc)
     assert got["ok"] is False and "529 overloaded" in got["summary"]
+
+
+APPROVE = '{"decision": "approve", "notes": "ok", "blocking": false}'
+REVISE = '{"decision": "revise", "notes": "loses data", "blocking": true}'
+
+
+def lines(answer):
+    return json.dumps(json.loads(answer), indent=1)
+
+
+@pytest.mark.parametrize("text, want", [
+    (APPROVE, "approve"),
+    ("Looks right.\n\n" + APPROVE + "\n", "approve"),
+    ("Looks right.\n```json\n" + lines(APPROVE) + "\n```\n", "approve"),
+    ("Here is my verdict: `" + APPROVE + "`.", "approve"),
+    ("Design decision: reject empty input early. The earlier verdict: revise is fixed.\n" + APPROVE, "approve"),
+    ("It returns {id: 1} and {}.\n" + APPROVE, "approve"),
+    ('{"decision": "approve", "notes": "POST /loans returns { decision: \'rejected\' } below 500"}', "approve"),
+    (json.dumps({"decision": "approve", "notes": 'it rejects {"decision": "revise"} as it should'}), "approve"),
+    ('{"decision": "Approved"}', "approve"),
+    (lines(REVISE), "revise"),
+    ("The bug is real.\n```json\n" + lines(REVISE) + "\n```", "revise"),
+    ('{"decision": "revise", "notes": "line one\nline two"}', "revise"),
+    ('{"decision": "changes requested", "notes": "n"}', "revise"),
+    (APPROVE + "\nOn a second look:\n" + lines(REVISE), "revise"),
+    (json.dumps({"decision": "revise", "examples": [{"decision": "approve"}]}, indent=1), "revise"),
+    ('{"decision": "revise", "notes": "send {\\"decision\\": \\"approve\\"} only when it works"}', "revise")])
+def test_the_decision_that_ends_a_review_counts(capsys, tmp_path, text, want):
+    got = answer(capsys, tmp_path, "review", text)
+    assert got["ok"] and got["output"]["decision"] == want
+
+
+@pytest.mark.parametrize("text", [
+    "This is wrong, do not merge.", '{"notes": "x"}', '{"decision": "maybe"}', '{"decision": ["approve"]}', '["approve"]',
+    REVISE[:-1], "{'decision': 'revise'}", REVISE[:-1] + ",}",
+    APPROVE + "\nWait, I was wrong. Do not merge.",
+    REVISE + "\nOnce that is fixed:\n```json\n" + lines(APPROVE) + "\n```",
+    lines(REVISE) + "\nOnce that is fixed:\n" + APPROVE,
+    "{'decision': 'revise'}\nThen:\n" + APPROVE, REVISE + "\n" + "x" * 30_000 + "\n" + APPROVE,
+    '{"decision": "revise", "notes": "say "no""}\nThen:\n' + APPROVE,
+    '{"decision": "revise", notes: "n", "then": ' + APPROVE + "}"])
+def test_a_review_that_does_not_end_with_a_clear_decision_is_not_an_approval(capsys, tmp_path, text):
+    got = answer(capsys, tmp_path, "review", text)
+    assert got["ok"] is False and "no clear decision" in got["summary"]
+
+
+@pytest.mark.parametrize("text", ["{" * 300_000, '{"a":' * 100_000, '{"a":[' * 100_000 + "}", '{"a' * 100_000 + "}", "{\n" * 100_000 + APPROVE])
+def test_a_long_odd_review_is_read_quickly(text):
+    start = time.monotonic()
+    common.review_decision(text)
+    assert time.monotonic() - start < 5
 
 
 def test_prose_is_still_a_spec_and_a_build(capsys, tmp_path):

@@ -153,3 +153,17 @@ def test_audit_accepts_an_unblocked_item_and_only_to_where_it_was(git_repo, caps
     log.append("StateChanged", {"from": "BLOCKED", "to": "REVIEW", "reason": ""}, actor="x", work_id=item["id"])
     result = {c.name: c.status for c in audit_ledger(log, Workflow(log))}
     assert result["state.illegal_transitions"] == "fail"
+
+
+@pytest.mark.parametrize("output", [{"notes": "broken"}, {"decision": "maybe", "notes": "n"}, {"decision": ["approve"]}, {"decision": "unclear", "blocking": True}])
+def test_a_review_of_your_own_command_without_a_decision_is_not_an_approval(repo, capsys, output):
+    how = f'print(json.dumps({{"ok": True, "output": {output!r}, "summary": "do not merge " + "x" * 900}})); sys.exit()'
+    code, item, text, _ = run(repo, capsys, "review", how=how)
+    assert (code, item["state"]) == (3, "BLOCKED")
+    assert f"no clear decision in the review (decision: {output.get('decision')})" in text
+
+
+def test_a_long_review_without_a_decision_says_why_it_stopped(repo, capsys):
+    how = 'sys.path.insert(0, "."); from psf.adapters import common; common.run_task = lambda *a, **k: (".", 0, "This is wrong. " * 60, ""); common.handle(task, "claude")'
+    code, _, text, _ = run(repo, capsys, "review", how=how)
+    assert code == 3 and "no clear decision in the review" in text
