@@ -359,7 +359,7 @@ def cmd_harness(args) -> int:
 
 def _print_blocked(result) -> None:
     for f in result.findings or []:
-        if result.work.state == "BLOCKED" and re.match(r"handoff commit failed|the \w+ agent failed: |(the last build failed|workspace lost) and retry", f):
+        if result.work.state == "BLOCKED" and re.match(r"handoff commit failed|no attempts left; |the \w+ agent failed: |(the last build failed|workspace lost) and retry", f):
             print(f"  BLOCKED: {f}", file=sys.stderr)
 
 

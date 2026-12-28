@@ -40,6 +40,14 @@ def agent_failure(role: str, result: AgentResult) -> str:
     return f"the {role} agent failed: {said if len(said) <= 300 else '...' + said[-300:]}"        # an error names its cause last
 
 
+def review_request(work: WorkItem) -> list[str]:
+    """What the last review asked for, from the ledger, so it also survives a failed build and a resume."""
+    review = work.review or {}
+    if review.get("decision") in (None, "approve"):
+        return []
+    return [f"the review asked for changes: {review.get('notes') or 'no notes'}"]
+
+
 class Foreman:
     def __init__(self, factory: Factory, workflow: Workflow, runner: Runner | None = None,
                  durability=None, classifier: Classifier | None = None):
@@ -220,7 +228,7 @@ class Foreman:
                     if work.state == "BUILD":
                         build = self.runner.run(AgentTask(
                             "implement", goal, workspace=ws.path, attempt=work.attempts,
-                            feedback=findings,
+                            feedback=review_request(work) + findings,
                             context={"spec": work.spec,
                                      "acceptance": (work.spec or {}).get("acceptance", []),
                                      "prompt": self._role_prompt("implement")},
@@ -300,6 +308,8 @@ class Foreman:
                     decision = "approve"
                 self._hold(work.id)
                 work = self.wf.record_review(work, decision, notes=notes, actor="review")
+                if work.state == "BLOCKED":
+                    findings += [f"no attempts left; {r}" for r in review_request(work)]
                 if work.state != "BUILD":
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()

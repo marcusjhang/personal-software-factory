@@ -2,6 +2,15 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.9 — 2026-12-28
+
+### Fixed
+- When a review sends the work back, the agent that builds again gets the reviewer's notes, first in its feedback. Before, it was told nothing and could
+  only guess. The notes also reach it after a failed build and after `psf resume`.
+- The built-in agents get up to 8,000 characters of feedback, not 1,500, so a long review is not cut early.
+- A run that stops because a review asks for changes and no attempts are left now says so and shows the notes. Before, it ended BLOCKED without a reason.
+- 0.4.8, corrected: for a review by your own `--command`, the 20,000-character limit does not apply, and psf shows the decision and your `summary`.
+
 ## 0.4.8 — 2026-12-28
 
 ### Fixed
