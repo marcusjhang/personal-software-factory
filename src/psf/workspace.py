@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .canonical import clean_text
+
 COMMIT_TIMEOUT_SECONDS = 900
 
 _SECRET_NAMES = {".env", "credentials.json", "id_rsa", "id_ed25519", ".netrc"}
@@ -91,7 +93,7 @@ class Workspace:
                                capture_output=True, text=True, errors="replace")
             return r.stdout
         files = sorted(p.name for p in self.path.rglob("*") if p.is_file())
-        return "\n".join(f"?? {f}" for f in files)
+        return clean_text("\n".join(f"?? {f}" for f in files))
 
     def dirty(self) -> bool:
         """True when a git worktree has uncommitted (staged, unstaged or untracked) changes."""

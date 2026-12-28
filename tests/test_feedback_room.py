@@ -45,3 +45,11 @@ def test_many_findings_leave_the_failures_and_say_how_many_are_missing():
 def test_a_long_spec_says_that_it_was_cut():
     text = build_prompt({"role": "implement", "goal": "g", "context": {"spec": {"body": "s" * 9000}, "acceptance": ["a" * 9000]}})
     assert text.count("characters cut") == 2 and len(text) < 4_500
+
+
+@pytest.mark.parametrize("count, size, whole", [(30, 280, 28), (100, 100, 78), (300, 60, 128), (60, 1000, 0)])
+def test_the_room_is_used_whatever_the_size_of_the_findings(count, size, whole):
+    text = prompt(*[f"{i:03} " + "a" * (size - 4) for i in range(count)]).split("Prior feedback: ")[1].split("\n\n")[0]
+    parts = text.split("; ")
+    assert 7_300 < len(text) <= 8_000 and sum(len(part) == size for part in parts) == whole
+    assert parts[-1] == f"[{count - len(parts) + 1} more findings left out]"

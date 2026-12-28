@@ -130,7 +130,7 @@ class SubprocessRunner:
             return AgentResult(False, {"returncode": proc.returncode}, summary=proc.stderr.strip()[-2000:] or f"exit code {proc.returncode}, no message")
         try:
             data = clean_text(json.loads(proc.stdout.strip().splitlines()[-1]))
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, RecursionError):
             data = None
         if not isinstance(data, dict) or not isinstance(data.get("output") or {}, dict):
             return AgentResult(False, {"raw": proc.stdout[:2000]}, summary="unparseable agent output")

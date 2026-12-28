@@ -82,3 +82,23 @@ def test_the_prompt_of_a_harness_has_no_character_a_command_cannot_carry(harness
     run_task({"role": "implement", "goal": "a\0b \ud800", "workspace": str(tmp_path)}, harness, runner=runner)
     assert "\0" not in seen["prompt"] and seen["prompt"].encode()
     assert json.dumps(build_prompt({"role": "spec", "goal": "é"}))
+
+
+def test_an_answer_nested_too_deep_is_a_failed_answer(repo, capsys):  # noqa: F811
+    answer = '{"ok": true, "output": {"title": ' + "[" * 700 + "]" * 700 + "}}"
+    code, item, text, _ = run(repo, capsys, "spec", how=f"print({answer!r}); sys.exit()")
+    assert (code, item["state"]) in ((0, "DONE"), (3, "BLOCKED")) and "chain ok" in text
+
+
+def test_a_file_name_that_is_not_text_is_listed(tmp_path, monkeypatch):
+    ws = Workspace.create("W-2", repo=None)
+    class Odd:
+        name = "caf\udce9"
+        def is_file(self): return True
+    monkeypatch.setattr(type(ws.path), "rglob", lambda self, pattern: [Odd()])
+    assert ws.diff() == "?? caf\ufffd"
+
+
+def test_github_commands_that_print_bytes(tmp_path):
+    from psf.github import _run
+    assert "no \ufffd" in str(_run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'no \\xff')"], tmp_path))

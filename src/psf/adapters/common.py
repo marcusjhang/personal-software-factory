@@ -123,19 +123,26 @@ def clip(text: str, size: int) -> str:
     return f"{text[:head]} [... {len(text) - keep} characters cut ...] {text[len(text) - (keep - head):]}"
 
 
-FEEDBACK_SIZE, FEEDBACK_ITEMS = 8000, 20
+FEEDBACK_SIZE, FEEDBACK_SHARE = 8000, 400        # the share a long item always gets, so that its cut text still says something
 _FIRST = re.compile(r"verify_command failed|the \w+ agent failed: |the review asked for changes: ")
 
 
 def feedback_text(items: list) -> str:
     """The feedback in its own order. When it is too long, a short item stays whole and the long ones share the rest, so
-    long notes never push out a test failure. With too many items the failures come first and advice goes first."""
+    long notes never push out a test failure. With too many items the failures are kept first and advice is left out first."""
     texts = [str(i) for i in items]
     if len("; ".join(texts)) <= FEEDBACK_SIZE:
         return "; ".join(texts)
     ranked = sorted(range(len(texts)), key=lambda i: 0 if _FIRST.match(texts[i]) else 2 if texts[i].lower().startswith("advisory") else 1)
-    kept, left_out = sorted(ranked[:FEEDBACK_ITEMS]), len(texts) - FEEDBACK_ITEMS
-    room, sizes = FEEDBACK_SIZE - 2 * len(kept) - 40, {}
+    room, kept, sizes = FEEDBACK_SIZE - 40, [], {}
+    for i in ranked:
+        least = min(len(texts[i]), FEEDBACK_SHARE) + 2
+        if least > room:
+            break
+        kept.append(i)
+        room -= least
+    kept, left_out = sorted(kept), len(texts) - len(kept)
+    room = FEEDBACK_SIZE - 40 - 2 * len(kept)
     for n, i in enumerate(sorted(kept, key=lambda i: len(texts[i]))):        # shortest first: what it does not use goes to the rest
         sizes[i] = min(len(texts[i]), room // (len(kept) - n))
         room -= sizes[i]
