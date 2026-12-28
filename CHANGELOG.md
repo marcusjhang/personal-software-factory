@@ -2,6 +2,15 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.4 — 2026-12-28
+
+The project check no longer hangs on a process it left running (template 0.2.3). Evidence is in the PR.
+
+### Fixed
+- `pr_gate.py run-check` waited until every process that held the check's output was gone. A check that left a server or helper running
+  never returned and recorded no result. Now it stops reading when the command ends, says that something is still running, and records the result.
+- Correction to 0.4.3: a crashed triage agent ends REJECTED, but psf does not print its reason yet.
+
 ## 0.4.3 — 2026-12-28
 
 A crashed agent no longer counts as finished work. The SDLC template is unchanged. Evidence is in the PR.
