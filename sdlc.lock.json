@@ -7,7 +7,7 @@
     },
     ".claude/skills/ship-change/SKILL.md": {
       "owner": "vendored",
-      "sha256": "ffeb0af3e7e584abe9850c5f03bcd2d480e5a5c84928f1237915b46e367fced0"
+      "sha256": "d48ba16e33113ce6ee7a637e00d893e386f6301eae8226f0738f407c47832a2d"
     },
     ".claude/skills/verify-psf/SKILL.md": {
       "owner": "seeded",
@@ -33,7 +33,7 @@
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "f21050f737b0312a110846337229d24a55a6e2577b871c18e76fb2784db2d668"
+      "sha256": "8ea122b5bb2b98382ec4e5735f16b85eac3e3808538cd3940621f13102004628"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",
@@ -49,5 +49,5 @@
     }
   },
   "schema": "psf.sdlc-lock/v1",
-  "template": "0.2.4"
+  "template": "0.2.5"
 }

@@ -35,7 +35,7 @@ halfway, someone who is not allowed. This list becomes your tests and the Blast 
      fewest rights that can do the flow, and name it. Edit nothing in the repo."
    - **Review:** "You did not build this. Follow `REVIEW.md` for `git diff <base>...HEAD`. The request was: `<request,
      word for word>`. Edit nothing in the repo. Return each finding and the count of Important ones."
-   If you cannot start agents, stop and say so. Checking your own work does not count.
+   If you cannot start agents, do not check your own work. Follow "When you cannot start agents" in `docs/SDLC.md`.
 3. Judge each finding on its merits and fix every Important one, with a test. Commit, then repeat this step on the new
    commit. For a small fix, both agents may check only what changed since the last round, plus the main flow.
 4. Record both results with the commands in `docs/SDLC.md`. Record what they said, not what you hoped.
