@@ -140,6 +140,16 @@ class SubprocessRunner:
         )
 
 
+def agent_name(factory: Any) -> str:
+    """`mock`, the harness of a built-in adapter (`claude`), or `own command`."""
+    if factory.runner == "mock":
+        return "mock"
+    cmd = factory.runner_options.get("command") or []
+    if len(cmd) > 2 and cmd[1] == "-m" and str(cmd[2]).startswith("psf.adapters."):
+        return str(cmd[2]).removeprefix("psf.adapters.")
+    return "own command"
+
+
 def build_runner(factory: Any) -> Runner:
     """Instantiate the runner named by the factory definition."""
     if factory.runner == "mock":

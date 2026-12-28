@@ -1,0 +1,134 @@
+"""`psf resume` goes on with the agent of the run. It never falls back to the mock, which approves everything."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from psf.cli import main
+from psf.events import EventLog
+
+AGENT = """#!{py}
+import pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+p = sys.stdin.read() if name == "codex" else " ".join(sys.argv[1:])
+role = "implement" if "SUMMARY:" in p else "review" if '"decision":"approve"' in p else "verify" if '"passed"' in p else "other"
+with open({log!r}, "a") as f:
+    f.write(name + " " + role + (" opus" if "opus" in sys.argv else "") + "\\n")
+if role == "review" and not pathlib.Path({ok!r}).exists():
+    sys.exit("review is down")
+text = {{"review": '{{"decision":"approve"}}', "verify": '{{"passed": true}}'}}.get(role, "fine")
+out = [a for a in sys.argv if "psf-codex-" in a]
+pathlib.Path(out[0]).write_text(text) if out else print(text)
+"""
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    d = tmp_path / "repo"
+    d.mkdir()
+    monkeypatch.chdir(d)
+    subprocess.run("git init -q -b main . && git config user.email a@b.c && git config user.name n && git commit -q --allow-empty -m i", shell=True, check=True)
+    (tmp_path / "bin").mkdir()
+    for name in ("claude", "opencode", "codex"):
+        f = tmp_path / "bin" / name
+        f.write_text(AGENT.format(py=sys.executable, log=str(tmp_path / "calls"), ok=str(tmp_path / "ok")))
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    assert main(["init"]) == 0
+    return tmp_path
+
+
+def blocked(capsys, *args):
+    """A run that is blocked at review, then unblocked."""
+    assert main(["run", "x", "--no-ask", "--git", *args]) == 3
+    capsys.readouterr()
+    main(["status", "--json"])
+    wid = json.loads(capsys.readouterr().out)[-1]["id"]
+    assert main(["unblock", wid]) == 0
+    return wid
+
+
+def calls(repo):
+    return (repo / "calls").read_text().splitlines()
+
+
+@pytest.mark.parametrize("harness", ["claude", "opencode", "codex"])
+def test_resume_asks_the_agent_of_the_run(repo, capsys, harness):
+    wid = blocked(capsys, "--harness", harness)
+    before = len(calls(repo))
+    assert main(["resume", wid]) == 3                       # still down: not approved by anyone
+    assert calls(repo)[before:] == [f"{harness} review"]
+    (repo / "ok").touch()
+    assert main(["unblock", wid]) == 0 and main(["resume", wid]) == 0
+    assert calls(repo)[-1] == f"{harness} review" and f"agent: {harness}" in capsys.readouterr().out
+
+
+def test_resume_keeps_the_model_and_wins_from_a_pinned_harness(repo, capsys):
+    main(["harness", "codex"])
+    wid = blocked(capsys, "--harness", "claude", "--model", "opus")
+    (repo / "ok").touch()
+    assert main(["resume", wid]) == 0
+    assert calls(repo)[-1] == "claude review opus"
+
+
+def test_resume_can_change_the_agent(repo, capsys):
+    wid = blocked(capsys, "--harness", "claude")
+    assert main(["resume", wid, "--harness", "codex"]) == 3
+    assert calls(repo)[-1] == "codex review"
+    (repo / "ok").touch()
+    assert main(["unblock", wid]) == 0 and main(["resume", wid]) == 0
+    assert calls(repo)[-1] == "codex review"                # the last choice counts
+
+
+def test_resume_of_a_run_with_its_own_command_asks_for_it_again(repo, capsys):
+    cmd = f"{sys.executable} -m psf.adapters.claude".replace("-m psf", "-B -m psf")
+    wid = blocked(capsys, "--runner", "subprocess", "--command", cmd)
+    before = len(calls(repo))
+    assert main(["resume", wid]) == 2
+    assert "--command" in capsys.readouterr().err and len(calls(repo)) == before
+    (repo / "ok").touch()
+    assert main(["resume", wid, "--command", cmd]) == 0
+    assert calls(repo)[-1] == "claude review"
+
+
+def test_a_run_from_before_this_was_recorded_is_not_given_to_the_mock(repo, capsys, monkeypatch):
+    append = EventLog.append
+    monkeypatch.setattr(EventLog, "append", lambda self, type_, *a, **k: None if type_ == "AgentChosen" else append(self, type_, *a, **k))
+    wid = blocked(capsys, "--harness", "claude")
+    assert main(["resume", wid]) == 2
+    assert "--harness" in capsys.readouterr().err
+    assert main(["resume", wid, "--harness", "claude"]) == 3
+    assert calls(repo)[-1] == "claude review"
+
+
+def test_a_mock_run_resumes_on_the_mock(repo, capsys):
+    assert main(["run", "x", "--no-ask", "--no-approve"]) == 3
+    log = EventLog(".psf/factory.db")
+    assert [e.payload for e in log if e.type == "AgentChosen"] == [{"runner": "mock"}]
+
+
+def test_a_run_with_its_own_command_is_not_given_to_a_pinned_harness(repo, capsys):
+    wid = blocked(capsys, "--runner", "subprocess", "--command", f"{sys.executable} -B -m psf.adapters.claude")
+    main(["harness", "codex"])
+    before = len(calls(repo))
+    assert main(["resume", wid]) == 2 and len(calls(repo)) == before
+
+
+def test_a_model_without_a_harness_is_not_ignored(repo, capsys):
+    wid = blocked(capsys, "--harness", "claude")
+    before = len(calls(repo))
+    assert main(["resume", wid, "--model", "opus"]) == 2 and len(calls(repo)) == before
+    assert "--harness" in capsys.readouterr().err
+
+
+def test_a_finished_item_is_not_asked_for_its_agent(repo, capsys):
+    (repo / "ok").touch()
+    assert main(["run", "x", "--no-ask", "--git", "--runner", "subprocess", "--command", f"{sys.executable} -B -m psf.adapters.claude"]) == 0
+    capsys.readouterr()
+    main(["status", "--json"])
+    wid = json.loads(capsys.readouterr().out)[-1]["id"]
+    assert main(["resume", wid]) == 2
+    assert "not resumable" in capsys.readouterr().err

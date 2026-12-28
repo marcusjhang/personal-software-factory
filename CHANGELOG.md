@@ -2,6 +2,16 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.7 — 2026-12-28
+
+### Fixed
+- `psf resume` goes on with the agent of the run. Before, it forgot `--harness` and used the factory default. When that was the built-in mock, which
+  approves whatever it is given, a change could end DONE without a real build check or review.
+- If psf does not know the agent (a run from before this version, or one with your own `--command`), it says so and asks for it instead of using the mock.
+
+### Added
+- `psf resume --harness claude|opencode|codex [--model M] [--permissions P]` goes on with another agent. The output names the agent.
+
 ## 0.4.6 — 2026-12-28
 
 ### Fixed

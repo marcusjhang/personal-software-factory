@@ -363,6 +363,20 @@ def _print_blocked(result) -> None:
             print(f"  BLOCKED: {f}", file=sys.stderr)
 
 
+def _use_harness(factory, args) -> None:
+    """`--harness claude|opencode|codex [--model M]` -> subprocess runner."""
+    harness = getattr(args, "harness", None)
+    if harness:
+        factory.runner = "subprocess"
+        cmd = [sys.executable, "-m", f"psf.adapters.{harness}"]
+        if getattr(args, "model", None):
+            cmd += ["--model", args.model]
+        perms = getattr(args, "permissions", None) or (factory.runner_options.get("permissions"))
+        if perms:
+            cmd += ["--permissions", perms]
+        factory.runner_options["command"] = cmd
+
+
 def cmd_run(args) -> int:
     factory, log, wf = _load(args)
     if getattr(args, "runner", None):
@@ -389,17 +403,7 @@ def cmd_run(args) -> int:
     if getattr(args, "supervise", False):
         factory.classifier.setdefault("supervisor", {})["enabled"] = True
 
-    # Harness override: `--harness claude|opencode [--model M]` -> subprocess runner.
-    harness = getattr(args, "harness", None)
-    if harness:
-        factory.runner = "subprocess"
-        cmd = [sys.executable, "-m", f"psf.adapters.{harness}"]
-        if getattr(args, "model", None):
-            cmd += ["--model", args.model]
-        perms = getattr(args, "permissions", None) or (factory.runner_options.get("permissions"))
-        if perms:
-            cmd += ["--permissions", perms]
-        factory.runner_options["command"] = cmd
+    _use_harness(factory, args)
 
     from .classifier import build_classifier
 
@@ -516,14 +520,31 @@ def cmd_handoff(args) -> int:
 
 def cmd_resume(args) -> int:
     """Resume an interrupted item (READY/BUILD/VERIFY/REVIEW) with its approved spec."""
+    from .agents import agent_name
     from .durability import Durability, Fenced
+    from .foreman import RESUMABLE
 
     factory, log, wf = _load(args)
-    if getattr(args, "runner", None):
-        factory.runner = args.runner
-    if getattr(args, "command", None):
-        import shlex
-        factory.runner_options["command"] = shlex.split(args.command)
+    if (args.model or args.permissions) and not args.harness:
+        print("--model and --permissions need --harness", file=sys.stderr)
+        return 2
+    if args.runner or args.command or args.harness:
+        factory.runner = args.runner or "subprocess"
+        if args.command:
+            import shlex
+            factory.runner_options["command"] = shlex.split(args.command)
+        _use_harness(factory, args)
+    else:
+        # The agent of the run, not the factory default: the mock would approve whatever it is given.
+        used = next((e.payload for e in reversed(log.for_work(args.work_id)) if e.type == "AgentChosen"), {})
+        if used.get("adapter"):
+            factory.runner = "subprocess"
+            factory.runner_options["command"] = [sys.executable, *used["adapter"]]
+        elif wf.fold(args.work_id).state in RESUMABLE and (
+                agent_name(factory) != "own command" if used.get("runner", "mock") != "mock" else factory.runner == "mock" and not used):
+            print(f"{args.work_id}: psf does not know which agent this run used. Name it: "
+                  f"`psf resume {args.work_id} --harness claude|opencode|codex`, or `--command \"...\"` for your own", file=sys.stderr)
+            return 2
     repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
@@ -544,6 +565,7 @@ def cmd_resume(args) -> int:
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
     print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest} (approved spec kept)")
+    print(f"  agent: {agent_name(factory)}")
     _print_blocked(result)
     print(f"  ledger: {log.count()} events, chain {msg}")
     if not ok:
@@ -1106,6 +1128,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--commit", action="store_true", help="commit the handoff in its worktree (implies --git)")
     s.add_argument("--runner", choices=["mock", "subprocess"], help="override the factory runner")
     s.add_argument("--command", help="command for the subprocess runner (shell-split)")
+    s.add_argument("--harness", choices=["claude", "opencode", "codex"], help="go on with this agent (default: the one the run used)")
+    s.add_argument("--model", help="model id for --harness")
+    s.add_argument("--permissions", choices=["safe", "workspace", "full"], help="autonomy profile for --harness")
     s.set_defaults(func=cmd_resume)
 
     s = sub.add_parser("unblock", help="return a BLOCKED work item to its saved state")
