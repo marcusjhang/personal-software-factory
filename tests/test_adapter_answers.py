@@ -82,6 +82,7 @@ def test_the_decision_that_ends_a_review_counts(capsys, tmp_path, text, want):
     APPROVE + "\nWait, I was wrong. Do not merge.",
     REVISE + "\nOnce that is fixed:\n```json\n" + lines(APPROVE) + "\n```",
     lines(REVISE) + "\nOnce that is fixed:\n" + APPROVE,
+    "{'decision': 'revise'}\nThen:\n" + APPROVE, REVISE + "\n" + "x" * 30_000 + "\n" + APPROVE,
     '{"decision": "revise", "notes": "say "no""}\nThen:\n' + APPROVE,
     '{"decision": "revise", notes: "n", "then": ' + APPROVE + "}"])
 def test_a_review_that_does_not_end_with_a_clear_decision_is_not_an_approval(capsys, tmp_path, text):

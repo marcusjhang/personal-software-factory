@@ -11,7 +11,9 @@ What changed in psf and why. Newest first. Consumer projects get template change
   approval after another `"decision"` is unclear, because it may be an example of the answer after a fix. psf does not read the prose: an answer that
   objects in words but ends with an approval is still an approval.
 - A review by your own `--command`: `approve`, `approved`, `accept` and `accepted` approve; `revise`, `reject`, `rejected`, `request changes`,
-  `changes requested` and `block` do not; any other decision, or none, ends BLOCKED.
+  `changes requested` and `block` ask for changes, which sends the work back only with `blocking: true` and notes, as before; any other decision, or
+  none, ends BLOCKED. `approved`, `accept` and `accepted` now mean exactly `approve`, so `blocking: true` beside them no longer sends the work back.
+- A decision object over 20,000 characters is not read: the run ends BLOCKED.
 
 ## 0.4.7 — 2026-12-28
 
