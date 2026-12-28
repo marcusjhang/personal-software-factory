@@ -179,8 +179,9 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
         # `--output-format json` wraps the agent's final text in {"result": ...}
         try:
             wrapper = json.loads(out)
-            if isinstance(wrapper, dict) and "result" in wrapper:
-                out = str(wrapper["result"]).strip()
+            if isinstance(wrapper, dict) and ("result" in wrapper or wrapper.get("type") == "result"):
+                result = wrapper.get("result")
+                out = "" if result is None else str(result).strip()
         except ValueError:
             pass
     return ws, p.returncode, out, (p.stderr or "").strip()
@@ -190,6 +191,8 @@ def handle(task: dict, harness: str, *, model: str | None = None, timeout: int =
            permissions: str = "workspace") -> None:
     role = task["role"]
     ws, rc, out, err = run_task(task, harness, model=model, timeout=timeout, permissions=permissions)
+    if rc == 0 and not out:
+        emit(False, {"returncode": rc}, f"{harness} gave an empty answer" + (f": {err[-300:]}" if err else ""))
     if role == "implement":
         digest, files = tree_digest(ws)
         emit(rc == 0, {"artifact_digest": digest, "files": files, "returncode": rc},

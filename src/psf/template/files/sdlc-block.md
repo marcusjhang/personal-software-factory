@@ -25,6 +25,16 @@ This is a `@@KIND@@` project.
    checkout could have been edited. Merge only on success (use your default branch's name for `main`):
    `git fetch -q origin main && git show origin/main:scripts/pr-gate/pr_gate.py > /tmp/pr_gate.py && python3 -I /tmp/pr_gate.py gate --pr <n> --status`
 
+### When you cannot start agents
+Steps 3 and 4 need someone who did not build the change. If this project may not start agents, or no review tool is set
+up, ask whoever runs the project for an agent from outside it. Do not check your own work, and do not open the PR yet.
+1. Hand over: the repo, the base and the exact head commit, the request word for word, the two prompts in step 4 of
+   `.claude/skills/ship-change/SKILL.md`, and the project's limits (which models, no production, no real data).
+2. The helper works in its own worktree at that commit and changes nothing. It returns, for each of the two checks: the
+   verdict, the findings, the count of Important ones, who checked with which model, and a folder or file with the evidence.
+3. The builder reads the evidence, judges the findings and records both results in its own worktree with the commands in
+   steps 3 and 4. A fix is a new commit, so it goes back to the helper.
+
 ### Receipts
 A receipt is a PR comment that names one PR, one head commit, the verdict and a hash of the evidence. The newest
 receipt for the head decides, so a later FAIL cancels an earlier PASS. A new commit needs new receipts. Only people
