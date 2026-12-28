@@ -2,6 +2,16 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.14 — 2026-12-29
+
+### Fixed
+- With `remote` in `sdlc.yml`, `psf run --github` pushes the branch and opens the draft PR there. Before, it always used `origin`, which may be another project.
+  When the remote is missing or its URL does not show a GitHub repo, nothing is pushed and the finished work stays in its worktree.
+- With that setting, `pr_gate.py publish` and `gate` without `--repo` use the repo of that remote (template 0.2.8). Before, they could judge the PR with the
+  same number in the other project and set its status. When they cannot tell the repo, they stop and ask for `--repo`.
+- The hook that blocks an early `gh pr create` also reads quotes and backslashes inside the words, such as `g"h"`, and `$(which gh)`.
+- The public `pr-gate` status also leaves out local paths written as `error:/…`, `C:/…`, `file:///…` or `/.folder/…`.
+
 ## 0.4.13 — 2026-12-28
 
 ### Fixed

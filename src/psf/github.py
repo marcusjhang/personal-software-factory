@@ -12,6 +12,7 @@ receipt, so a lost response becomes ``UNKNOWN`` rather than a blind retry.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,6 +57,27 @@ def find_pr_for_branch(branch: str, repo: str | None = None) -> str | None:
     except ValueError:
         return None
     return prs[0]["url"] if prs else None
+
+
+def repo_from_url(url: str) -> str:
+    """`owner/name` from the URL of a git remote, or "" when it does not show one. The PR gate has the same function,
+    because it runs in repos without psf."""
+    m = re.fullmatch(r"(?:(?!file:)[\w+.-]+://[^/]+/|(?:[^/:@]+@)?[^/:@]+:)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url.strip())
+    return m[1] if m else ""
+
+
+def pr_target(root: str | Path) -> tuple[str, str | None]:
+    """The git remote that gets the pull requests (`remote` in sdlc.yml), and its repo when that is not `origin`."""
+    from .adapter import ADAPTER_REL, DEFAULT_REMOTE, load_adapter
+
+    remote = load_adapter(Path(root)).remote if (Path(root) / ADAPTER_REL).exists() else DEFAULT_REMOTE
+    if remote == DEFAULT_REMOTE:
+        return remote, None
+    rc, url, _ = _run(["git", "remote", "get-url", remote], cwd=root)
+    repo = repo_from_url(url) if rc == 0 else ""
+    if not repo:         # without the URL: it may hold a password
+        raise ValueError(f"`remote: {remote}` in sdlc.yml is not a git remote whose URL shows the GitHub repo")
+    return remote, repo
 
 
 def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
