@@ -50,14 +50,6 @@ def agent_failure(role: str, result: AgentResult) -> str:
     return f"the {role} agent failed: {last_words(result.summary)}"
 
 
-def review_request(work: WorkItem) -> list[str]:
-    """What the last review asked for, from the ledger, so it also survives a failed build and a resume."""
-    review = work.review or {}
-    if review.get("decision") in (None, "approve"):
-        return []
-    return [f"the review asked for changes: {review.get('notes') or 'no notes'}"]
-
-
 class Foreman:
     def __init__(self, factory: Factory, workflow: Workflow, runner: Runner | None = None,
                  durability=None, classifier: Classifier | None = None):
@@ -75,9 +67,12 @@ class Foreman:
             repo: str | Path | None = None, use_git: bool = False, finish: bool = True,
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
+        goal = work.goal        # as the ledger has it
         self._log_agent(work.id)
         approver = self._spec_approver(approve)
-        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approver": approver}, actor="foreman", work_id=work.id)
+        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approver": approver,
+                                          "supervisor": self.factory.classifier.get("provider", "mock") if self.classifier else ""},
+                           actor="foreman", work_id=work.id)
         self._acquire(work.id)
         try:
             return self._run(work, goal, approver=approver, repo=repo, use_git=use_git, finish=finish,
@@ -117,6 +112,14 @@ class Foreman:
             held = self.durability.lease(work_id) or {}
             raise GateError(f"{work_id} is already leased by {held.get('owner', 'another worker')}")
         self._lease = (owner, epoch)
+
+    def _acquire_unchanged(self, work: WorkItem) -> None:
+        """The lease for a resume. The item was read before the lease was ours, so another resume may have finished it since."""
+        self._acquire(work.id, take_dead=True)
+        now = self.wf.fold(work.id)
+        if now.transitions != work.transitions:
+            self._release(work.id)
+            raise GateError(f"{work.id} went on to {now.state} in another run; see `psf status {work.id}`")
 
     def _log_agent(self, work_id: str) -> None:
         """Which agent does this run, so that `psf resume` goes on with the same one."""
@@ -195,7 +198,7 @@ class Foreman:
             raise GateError(f"{work_id} is {work.state}, not resumable ({hint})")
         if work.state in EARLY:
             options = work.options or {}
-            self._acquire(work_id, take_dead=True)
+            self._acquire_unchanged(work)
             try:
                 self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],
                                                    "workspace_kept": False}, actor="foreman", work_id=work_id)
@@ -207,7 +210,7 @@ class Foreman:
                 self._release(work_id)
         if not (work.spec_digest and work.approval_digest == work.spec_digest):
             raise GateError(f"{work_id}: no approval bound to the current spec; not resuming")
-        self._acquire(work_id, take_dead=True)
+        self._acquire_unchanged(work)
         try:
             self._hold(work_id)
             wt = Path(repo).resolve() / ".psf" / "worktrees" / work_id if repo is not None else None
@@ -269,7 +272,7 @@ class Foreman:
                     if work.state == "BUILD":
                         build = self.runner.run(AgentTask(
                             "implement", goal, workspace=ws.path, attempt=work.attempts,
-                            feedback=review_request(work) + findings,
+                            feedback=work.review_request() + findings,
                             context={"spec": work.spec,
                                      "acceptance": (work.spec or {}).get("acceptance", []),
                                      "prompt": self._role_prompt("implement")},
@@ -311,7 +314,7 @@ class Foreman:
                         ok_cmd = rc == 0
                         passed = passed and ok_cmd
                         if not ok_cmd:
-                            findings.append(f"verify_command failed ({cmd}): {out[-300:] or f'exit code {rc}, no output'}")
+                            findings.append(f"verify_command failed ({cmd}): {'...' * (len(out) > 300)}{out[-300:] or f'exit code {rc}, no output'}")
                     # Gate reachability: integration changes need a connecting check (R3).
                     diff_now = ws.diff()
                     findings += ["advisory: " + w for w in verifygate.verify_reachability(

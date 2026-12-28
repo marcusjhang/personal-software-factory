@@ -2,6 +2,18 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.15 — 2026-12-29
+
+### Fixed
+- Long review notes no longer push the test failure out of what the next build is told. Each finding keeps its share of the room, and a mark shows how much
+  was cut. With more than 20 long findings the failures stay, and a last line says how many were left out. A long spec is marked where it is cut too.
+- Text that is not valid UTF-8 no longer stops a run: half a character in an answer or a goal, bytes in the output of a check or a git hook, or a changed file
+  in another encoding. The ledger and the output show a replacement sign. A terminal that cannot show a character gets a `?`.
+- Of two `psf resume` for the same item, the later one no longer builds it again when the first has just finished it.
+- `psf resume` keeps the supervisor: the one in `factory/factory.yml`, or `--supervise` and `--classifier` of the run. Before, it never used one.
+- A run that is out of time after a review shows what the review asked for.
+- A review that quotes a "revise" with escaped quotes before it approves gives no clear decision, as one with plain quotes already did.
+
 ## 0.4.14 — 2026-12-29
 
 ### Fixed

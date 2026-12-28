@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from .canonical import digest
+from .canonical import clean_text, digest
 from .events import EventLog
 
 STATES: tuple[str, ...] = (
@@ -61,6 +61,12 @@ class WorkItem:
     options: dict[str, Any] | None = None        # what the run was started with; None from psf before 0.4.13
     transitions: list[str] = field(default_factory=list)
 
+    def review_request(self) -> list[str]:
+        """What the last review asked for, from the ledger, so it also survives a failed build and a resume."""
+        if (self.review or {}).get("decision") in (None, "approve"):
+            return []
+        return [f"the review asked for changes: {self.review.get('notes') or 'no notes'}"]
+
     def why_blocked(self) -> str:
         """Why the item is BLOCKED, in words; empty when it is not."""
         reason = self.blocked_reason
@@ -73,9 +79,9 @@ class WorkItem:
         if reason == "retry budget exhausted":
             return "no attempts left; " + ("; ".join(found) or "the verification failed without a reason")
         if reason == "review":
-            return f"no attempts left; the review asked for changes: {(self.review or {}).get('notes') or 'no notes'}"
+            return "; ".join(["no attempts left", *self.review_request()])
         if reason == "budget:max_minutes":
-            return "; ".join(["the run took longer than max_minutes; raise it in factory/factory.yml to go on", *found])
+            return "; ".join(["the run took longer than max_minutes; raise it in factory/factory.yml to go on", *self.review_request(), *found])
         if reason.startswith("supervisor:"):
             return "; ".join(["the supervisor stopped the run: " + reason.removeprefix("supervisor:").strip(), *found])
         if reason.startswith("handoff:commit_failed:"):
@@ -105,7 +111,7 @@ class Workflow:
         work_id = work_id or f"W-{uuid.uuid4().hex[:8]}"
         if self.log.for_work(work_id):
             raise GateError(f"work item {work_id} already exists")
-        self.log.append("WorkCreated", {"goal": goal, "max_attempts": max_attempts},
+        self.log.append("WorkCreated", {"goal": clean_text(goal), "max_attempts": max_attempts},
                         work_id=work_id, actor="owner")
         return self.fold(work_id)
 

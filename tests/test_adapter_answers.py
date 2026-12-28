@@ -84,7 +84,7 @@ def test_the_decision_that_ends_a_review_counts(capsys, tmp_path, text, want):
     lines(REVISE) + "\nOnce that is fixed:\n" + APPROVE,
     "{'decision': 'revise'}\nThen:\n" + APPROVE, REVISE + "\n" + "x" * 30_000 + "\n" + APPROVE,
     '{"decision": "revise", "notes": "say "no""}\nThen:\n' + APPROVE,
-    '{"decision": "revise", notes: "n", "then": ' + APPROVE + "}"])
+    '{"decision": "revise", notes: "n", "then": ' + APPROVE + "}", '{\\"decision\\": \\"revise\\"}\nThen:\n' + APPROVE])
 def test_a_review_that_does_not_end_with_a_clear_decision_is_not_an_approval(capsys, tmp_path, text):
     got = answer(capsys, tmp_path, "review", text)
     assert got["ok"] is False and "no clear decision" in got["summary"]

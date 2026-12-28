@@ -31,7 +31,7 @@ def staged_secrets(path: str | Path) -> list[str]:
     file the project already tracks on purpose never blocks a commit. NUL-separated
     output keeps non-ASCII paths unquoted."""
     out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"],
-                         cwd=str(path), capture_output=True, text=True).stdout
+                         cwd=str(path), capture_output=True, text=True, errors="replace").stdout
     return [n for n in out.split("\0") if n and _looks_secret(n)]
 
 
@@ -60,14 +60,14 @@ class Workspace:
             # A branch left by an aborted run of this item may hold committed work.
             # Never delete it: re-attach a worktree to it so the work carries on.
             subprocess.run(["git", "worktree", "prune"], cwd=str(repo_path),
-                           check=False, capture_output=True, text=True)
+                           check=False, capture_output=True, text=True, errors="replace")
             listing = subprocess.run(["git", "branch", "--list", branch, "--format", "%(refname)"],
-                                     cwd=str(repo_path), capture_output=True, text=True)
+                                     cwd=str(repo_path), capture_output=True, text=True, errors="replace")
             if listing.stdout.strip():
                 add = ["git", "worktree", "add", str(path), branch]
             else:
                 add = ["git", "worktree", "add", "-b", branch, str(path), base]
-            subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, timeout=120)
+            subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, errors="replace", timeout=120)
             return cls(path, is_temp=False, branch=branch, repo=repo_path)
         path = Path(tempfile.mkdtemp(prefix=f"psf-{name}-"))
         # A deterministic gate (e.g. `pytest`) needs the project present. With a
@@ -84,11 +84,11 @@ class Workspace:
         """Return a unified diff of the workspace (git) or a listing (temp)."""
         if self.repo is not None and not self.is_temp:
             r = subprocess.run(["git", "diff", "--no-color", "HEAD"], cwd=str(self.path),
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, errors="replace")
             if r.stdout.strip():
                 return r.stdout
             r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, errors="replace")
             return r.stdout
         files = sorted(p.name for p in self.path.rglob("*") if p.is_file())
         return "\n".join(f"?? {f}" for f in files)
@@ -98,7 +98,7 @@ class Workspace:
         if self.is_temp or self.repo is None or not self.path.exists():
             return False
         r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, errors="replace")
         return r.returncode != 0 or bool(r.stdout.strip())
 
     def commit(self, message: str) -> tuple[bool, str]:
@@ -111,11 +111,11 @@ class Workspace:
         """
         if self.is_temp or self.repo is None:
             return False, "not a git worktree"
-        add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True)
+        add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
         if add.returncode != 0:
             return False, f"git add failed: {(add.stderr or add.stdout).strip()[-500:]}"
         staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(self.path),
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, errors="replace")
         if staged.returncode == 0:
             return True, ""
         if staged.returncode != 1:
@@ -126,7 +126,7 @@ class Workspace:
             return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
         try:
             c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
-                               capture_output=True, text=True, timeout=COMMIT_TIMEOUT_SECONDS)
+                               capture_output=True, text=True, errors="replace", timeout=COMMIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             self._unstage()
             return False, f"git commit timed out after {COMMIT_TIMEOUT_SECONDS}s (a hook hung?)"
@@ -134,11 +134,11 @@ class Workspace:
             self._unstage()
             return False, f"git commit failed: {(c.stderr or c.stdout).strip()[-500:]}"
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.path),
-                             capture_output=True, text=True).stdout.strip()
+                             capture_output=True, text=True, errors="replace").stdout.strip()
         return True, sha
 
     def _unstage(self) -> None:
-        subprocess.run(["git", "reset", "-q"], cwd=str(self.path), capture_output=True, text=True)
+        subprocess.run(["git", "reset", "-q"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
 
     def cleanup(self, *, force: bool = False) -> bool:
         """Remove the workspace. A git worktree with uncommitted changes, or a branch
@@ -151,12 +151,12 @@ class Workspace:
         if self.dirty() and not force:
             return False
         rm = ["git", "worktree", "remove", str(self.path)] + (["--force"] if force else [])
-        r = subprocess.run(rm, cwd=str(self.repo), check=False, capture_output=True, text=True)
+        r = subprocess.run(rm, cwd=str(self.repo), check=False, capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             return False
         if self.branch:
             subprocess.run(["git", "branch", "-D" if force else "-d", self.branch], cwd=str(self.repo),
-                           check=False, capture_output=True, text=True)
+                           check=False, capture_output=True, text=True, errors="replace")
         return True
 
     def __enter__(self) -> "Workspace":
