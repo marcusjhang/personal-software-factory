@@ -698,3 +698,30 @@ def test_the_gate_stops_when_github_cannot_say_how_far_behind(repo):
     repo.gh(ref="gone")
     p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
     assert p.returncode == g.CANNOT_JUDGE and repo.gh()["statuses"][-1][1] == "state=error"
+
+
+def test_a_base_branch_may_have_an_odd_name(repo):
+    repo.sh("git", "branch", "rel/50%25#1", "main")
+    move(repo, "rel/50%25#1")
+    repo.gh(ref="rel/50%25#1")
+    assert "1 commit behind `rel/50%25#1`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+def test_code_renamed_to_a_doc_is_not_a_docs_pr(repo):
+    move(repo)
+    repo.gh(files=["docs/a.md"], renamed={"docs/a.md": "app.py"})
+    assert "behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+def test_a_base_that_moves_while_judging_stops_the_gate(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"            # the base moves while the comments are read
+    script.write_text(script.read_text().replace('if "/comments" in path: ', """if "/comments" in path:
+    new = subprocess.run(["git", "commit-tree", "main^{tree}", "-p", "main", "-m", "x"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "update-ref", "refs/heads/main", new], check=True)
+    """))
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == g.CANNOT_JUDGE and "moved while judging" in p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=error"

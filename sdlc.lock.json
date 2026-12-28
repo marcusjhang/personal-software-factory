@@ -33,7 +33,7 @@
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "240bd00cbffa8e13c1cf679acf3cd33123b7cb5cfdd3b34bc12202fba651dddd"
+      "sha256": "66b926042270c5538389ba4ebe28f985657573bbb38de41eb9743220375695a2"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",
@@ -41,7 +41,7 @@
     },
     "scripts/pr-gate/pr_gate.py": {
       "owner": "vendored",
-      "sha256": "72f2b3d9a2a0a029dd481df34bdce108884aaccba34004514d811b54c35f1487"
+      "sha256": "5949bff964eb12058cda2b34474e07f4ff829c555bbb20d7c41beddf527a5117"
     },
     "scripts/pr-gate/release.py": {
       "owner": "vendored",

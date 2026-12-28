@@ -357,6 +357,11 @@ def file_at(repo: str, path: str, ref: str) -> "bytes | None":
     return base64.b64decode(data["content"])
 
 
+def commits_behind(repo: str, base: str, head: str) -> int:
+    """Page 2 of one commit: the count without the diff. The PR's own `base.sha` is old, so ask by the branch name."""
+    return api(f"repos/{repo}/compare/{quote(base, safe='')}...{head}?per_page=1&page=2")["behind_by"]
+
+
 def load_pr(repo: str, number: int) -> dict:
     raw = api(f"repos/{repo}/pulls/{number}")
     files = api_pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
@@ -366,12 +371,10 @@ def load_pr(repo: str, number: int) -> dict:
     names = {f["filename"] for f in files} | renamed
     gone = {f["filename"] for f in files if f.get("status") == "removed"} | renamed
     default = raw["base"]["repo"]["default_branch"]
-    # Page 2 of one commit: the count without the diff. The PR's own `base.sha` is old, so ask by the branch name.
-    compared = api(f"repos/{repo}/compare/{quote(raw['base']['ref'], safe='')}...{raw['head']['sha']}?per_page=1&page=2")
     return {"number": number, "title": raw["title"] or "", "body": raw["body"] or "", "state": raw["state"],
             "labels": [x["name"] for x in raw["labels"]], "files": sorted(names), "gone": gone,
             "head": raw["head"]["sha"], "base": raw["base"]["ref"], "default": default,
-            "behind": compared["behind_by"],
+            "behind": commits_behind(repo, raw["base"]["ref"], raw["head"]["sha"]),
             "rules": api(f"repos/{repo}/commits/{default}")["sha"]}
 
 
@@ -625,7 +628,8 @@ def judge_pr(repo: str, args) -> int:
     problems, waiting = judge(pr, load_comments(repo, args.pr), load_ci(repo, pr["head"], cfg["ci_checks"]), cfg)
     problems = extra + problems
     after = api(f"repos/{repo}/pulls/{args.pr}")
-    if after["head"]["sha"] != pr["head"] or after["base"]["ref"] != pr["base"]:
+    if after["head"]["sha"] != pr["head"] or after["base"]["ref"] != pr["base"] \
+            or commits_behind(repo, pr["base"], pr["head"]) != pr["behind"]:
         raise GateError("the PR's head or base moved while judging; run the gate again")
     state = "failure" if problems else "pending" if waiting else "success"
     print(f"pr-gate: #{args.pr} at {pr['head'][:12]}: {state}")

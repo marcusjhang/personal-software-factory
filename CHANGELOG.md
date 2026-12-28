@@ -6,8 +6,10 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Fixed
 - The PR gate fails a PR that is behind its base branch (template 0.2.6). Before, a PR that was green stayed green after another PR was merged, and the
-  two together could break the default branch although nothing conflicted. Merge the base into the branch and redo the checks; a docs-only PR may be behind.
+  two together could break the default branch although nothing conflicted. Merge the base into the branch and redo the checks; a PR that changes only docs, and no
+  protected path, may be behind.
   The `pr-gate` status on GitHub does not change by itself when the base moves: the last judgement before the merge (`docs/SDLC.md`, step 7) finds it.
+  The PR that installs this template is still judged by the gate on your default branch, so by the old rule.
 
 ## 0.4.10 — 2026-12-28
 

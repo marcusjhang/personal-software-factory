@@ -3,6 +3,7 @@
 It answers only what the gate asks. Anything else fails, GitHub Actions included.
 """
 import base64, json, os, subprocess, sys
+from urllib.parse import unquote
 state = os.environ["FAKE_GH"]
 d = json.load(open(state))
 a = sys.argv[1:]
@@ -16,12 +17,13 @@ if "/statuses/" in path and "?" not in path:
     json.dump(d, open(state, "w")); sys.exit(0)
 if path.endswith("/permission"): out({"permission": "admin"})
 if "/comments" in path: out([d["comments"]])
-if "/files" in path: out([[{"filename": f, "status": "removed" if f in d.get("removed", []) else "modified"} for f in d["files"]]])
+if "/files" in path: out([[{"filename": f, "status": "removed" if f in d.get("removed", []) else "modified",
+                               **({"previous_filename": d["renamed"][f]} if f in d.get("renamed", {}) else {})} for f in d["files"]]])
 if path.endswith("/commits/main"):
     out({"sha": subprocess.run(["git", "rev-parse", "main"], capture_output=True, text=True).stdout.strip()})
 if "/compare/" in path:
-    base, head = path.split("/compare/")[1].split("?")[0].split("...")
-    p = subprocess.run(["git", "rev-list", "--count", f"{head}..{base.replace('%2F', '/')}"], capture_output=True, text=True)
+    base, head = path.split("/compare/")[1].split("#")[0].split("?")[0].split("...")
+    p = subprocess.run(["git", "rev-list", "--count", f"{head}..{unquote(base)}"], capture_output=True, text=True)
     if p.returncode: print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
     out({"behind_by": int(p.stdout)})
 if "/contents/" in path:
