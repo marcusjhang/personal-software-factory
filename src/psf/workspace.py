@@ -75,7 +75,7 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
             return False
 
     if not path.is_dir():
-        return f"the folder {path} is gone, and with it all work that was not committed. Start a new run"
+        return f"the folder {path} is gone, and with it all work that was not committed; commits of the agent are still on psf/{path.name}. Start a new run"
     top = git("rev-parse", "--show-toplevel")
     if top and (common(path) != common(repo) or os.path.realpath(top) == os.path.realpath(path) and not registered()):
         # an agent ran `git init` in it, or let .git name another checkout: git would work on the branch of that one
@@ -105,11 +105,13 @@ def branch_problem(path: Path, repo: Path, branch: str) -> str:
     on = git("symbolic-ref", "-q", "HEAD")[1].removeprefix("refs/heads/")
     if on == branch:
         return ""
-    if git("merge-base", "--is-ancestor", f"refs/heads/{branch}", "HEAD")[0] == 1:
+    if git("rev-parse", "-q", "--verify", "HEAD")[0]:       # `git switch --orphan`: all files would count as deleted
+        then = f"nothing is checked out there now: save the new files elsewhere, switch to {branch}, put them back"
+    elif git("merge-base", "--is-ancestor", f"refs/heads/{branch}", "HEAD")[0] == 1:
         then = f"{branch} has commits that are not in what is checked out now: bring them together by hand, switch to {branch}"
     else:
         then = f"if it is right, bring it back with `{shlex.join(['git', '-C', str(path), 'switch', '-C', branch])}`"
-    return (f"the worktree {path} is not on {branch} but on {on or 'no branch'}; the agent must have switched. Nothing was committed. "
+    return (f"the worktree {path} is not on {branch} but on {on or 'no branch'}; the agent or a hook must have switched. "
             f"Look at `{shlex.join(['git', '-C', str(path), 'log', '--oneline', '-5'])}` and at the files; {then}, and then run `psf handoff {path.name}`")
 
 
@@ -289,6 +291,10 @@ class Workspace:
         if secrets:
             self._unstage()
             return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
+        def tip() -> str:
+            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{self.branch}" if self.branch else "HEAD"], cwd=str(self.path),
+                                  capture_output=True, text=True, errors="replace").stdout.strip()
+        before = tip()
         try:
             c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
                                capture_output=True, text=True, errors="replace", timeout=COMMIT_TIMEOUT_SECONDS)
@@ -298,8 +304,10 @@ class Workspace:
         if c.returncode != 0:
             self._unstage()
             return False, f"git commit failed: {(c.stderr or c.stdout).strip()[-500:]}"
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.path),
-                             capture_output=True, text=True, errors="replace").stdout.strip()
+        sha = tip()
+        if sha == before:
+            return False, ("a hook of the repo switched the branch, so the commit is on that one: "
+                           + (branch_problem(self.path, self.repo, self.branch or "") or f"look for it with `git -C {shlex.quote(str(self.path))} reflog`"))
         return True, sha
 
     def _unstage(self) -> None:

@@ -88,28 +88,15 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
     Returns ``(pr_url, error)``. This is the only function in PSF that performs
     an external write, and it is only called when the operator opts in.
     """
-    from .workspace import branch_problem, staged_secrets, worktree_problem
+    from .workspace import Workspace
 
-    ws = str(workspace)
-    top, head = Path(ws).parents[2], f"psf/{Path(ws).name}"        # <repo>/.psf/worktrees/<id>
-    problem = worktree_problem(Path(ws), top, head) or branch_problem(Path(ws), top, head)
-    if problem:     # the item is finished, so the last step is another one here
-        return None, problem.replace(f"run `psf handoff {Path(ws).name}`", "commit, push and open the PR by hand")
-    rc, _, err = _run(["git", "add", "-A"], cwd=ws)
-    if rc != 0:
-        return None, f"git add failed: {err}"
-    # allow an empty-tree guard: only commit if there is something to commit
-    secrets = staged_secrets(ws)
-    if secrets:
-        _run(["git", "reset", "-q"], cwd=ws)
-        return None, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
-    rc, _, _ = _run(["git", "diff", "--cached", "--quiet"], cwd=ws)
-    if rc != 0:
-        rc, _, err = _run(["git", "commit", "-m", title], cwd=ws)
-        if rc != 0:
-            return None, f"git commit failed: {err}"
-
-    rc, _, err = _run(["git", "push", "-u", remote, head], cwd=ws)
+    ws, name = str(workspace), Path(workspace).name     # <repo>/.psf/worktrees/<id>
+    head = f"psf/{name}"
+    ok, problem = Workspace(Path(ws), is_temp=False, branch=head, repo=Path(ws).parents[2]).commit(title)
+    if not ok:          # the item is finished, so the last step is another one here
+        return None, problem.replace(f"run `psf handoff {name}`", "commit, push and open the PR by hand")
+    ref = f"refs/heads/{head}"      # both sides in full: with `push.default=upstream` a bare name can go to main
+    rc, _, err = _run(["git", "push", "-u", remote, f"{ref}:{ref}"], cwd=ws)
     if rc != 0:
         return None, f"git push failed: {err or f'exit code {rc}'}"
 

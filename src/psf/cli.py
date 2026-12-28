@@ -546,7 +546,7 @@ def cmd_run(args) -> int:
 
         wt = repo / ".psf" / "worktrees" / work.id
         branch = f"psf/{work.id}"
-        where = f"\n  the work is on branch {branch}, in {wt}"
+        where = f"\n  look for the work in {wt}; its branch is {branch}"
         if not available():
             print(f"  github: `gh` not available; skipping draft PR{where}", file=sys.stderr)
             return 0
@@ -609,7 +609,9 @@ def cmd_cancel(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
     if "HANDOFF" in (w.state, w.blocked_from):
-        print(f"{w.id} cannot be cancelled: its work is approved and only has to be saved, with `psf handoff {w.id}`", file=sys.stderr)
+        there = (_worktree_repo(w.id) / ".psf" / "worktrees" / w.id).exists()
+        print(f"{w.id} cannot be cancelled: its work is approved and " + (f"only has to be saved, with `psf handoff {w.id}`" if there else
+              "its worktree is gone. There is nothing left to do for it"), file=sys.stderr)
         return 5
     if w.state == "BLOCKED":
         print(f"{w.id} is BLOCKED. Run `psf unblock {w.id}` first, and then `psf cancel {w.id}`", file=sys.stderr)

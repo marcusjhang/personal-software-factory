@@ -141,3 +141,35 @@ def test_no_push_of_another_branch(two, git_repo, capsys, monkeypatch, to):  # n
     code, item, text, pushed, calls = two(capsys)
     assert item["state"] == "DONE" and not any(pushed.values()) and not calls
     assert "no draft PR" in text and f"not on psf/{item['id']}" in text and "by hand" in text and "psf handoff" not in text
+
+
+@pytest.mark.parametrize("flag", ["--git", "--commit"])
+@pytest.mark.parametrize("merge", ["always", "inherit"])
+def test_the_push_goes_to_the_branch_of_the_item_whatever_push_default_says(two, git_repo, tmp_path, capsys, monkeypatch, flag, merge):  # noqa: F811
+    git("push", "-q", "-u", "origin", "main")
+    before = git("-C", str(tmp_path / "origin"), "rev-parse", "main")
+    git("config", "push.default", "upstream")
+    git("config", "branch.autoSetupMerge", merge)
+    after_create(monkeypatch, git_repo, lambda path, _: None)
+    assert main([*RUN, flag, "--github"]) == 0
+    remote = tmp_path / "origin"
+    assert git("-C", str(remote), "rev-parse", "main") == before
+    assert git("-C", str(remote), "show", f"psf/{last(git_repo)}:work.txt") == "work"
+
+
+def test_a_pre_commit_hook_that_switches_the_branch(busy, capsys, monkeypatch):  # noqa: F811
+    hook(busy, "pre-commit", "unset GIT_DIR GIT_INDEX_FILE; git switch -q -c elsewhere")
+    after_create(monkeypatch, busy, lambda path, _: None)
+    assert main([*RUN, "--commit"]) == 3
+    err, work_id = capsys.readouterr().err, last(busy)
+    assert "so the commit is on that one" in err and "elsewhere" in err
+    (busy / ".git/hooks/pre-commit").unlink()
+    subprocess.run(shlex.split(err.split("bring it back with `")[1].split("`")[0]), check=True)
+    assert main(["handoff", work_id]) == 0 and git("show", f"psf/{work_id}:work.txt") == "work"
+
+
+def test_no_advice_that_deletes_files_after_an_orphan_branch(busy, capsys, monkeypatch):  # noqa: F811
+    after_create(monkeypatch, busy, lambda path, _: subprocess.run(["git", "switch", "-q", "--orphan", "new"], cwd=path, check=True))
+    assert main([*RUN, "--commit"]) == 3
+    err = capsys.readouterr().err
+    assert "nothing is checked out there now" in err and "bring it back with" not in err

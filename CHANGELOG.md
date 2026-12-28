@@ -7,7 +7,8 @@ What changed in psf and why. Newest first. Consumer projects get template change
 ### Fixed
 - `psf run --commit`, `--github` and `psf handoff` never commit or push on another branch than the one of the item. An agent that switched the branch in its worktree, or let
   its `.git` name your checkout or another worktree, could make psf commit the work on your own branch, and `--github` push it. Now the item is BLOCKED, or
-  there is no draft PR, with what to look at and how to go on.
+  there is no draft PR, with what to look at and how to go on. When a hook of the repo switches the branch during the commit, psf says where the commit is.
+- `--github` pushes to the branch of the item also with `push.default=upstream`. Before, git could push the work to `main` on the remote.
 - An agent that deletes its whole worktree gets its item BLOCKED with that reason, not a traceback.
 - The way to go on after Ctrl-C names `--factory` and `--ledger` when the run had them.
 - `psf feedback opt-out` repairs a factory file with `feedback: off`.
