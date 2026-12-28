@@ -2,6 +2,14 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.10 — 2026-12-28
+
+### Fixed
+- A run that ends BLOCKED always says why. Before, it gave no reason when the verification failed and no attempts were left, when the time limit was
+  reached, or when the supervisor stopped it.
+- `psf status` shows the reason below a BLOCKED item: one short line in the list, all of it with `psf status <id>`, and `blocked_reason` with `--json`.
+- Control characters in that reason are not sent to your terminal.
+
 ## 0.4.9 — 2026-12-28
 
 ### Fixed

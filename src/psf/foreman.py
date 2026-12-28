@@ -308,8 +308,6 @@ class Foreman:
                     decision = "approve"
                 self._hold(work.id)
                 work = self.wf.record_review(work, decision, notes=notes, actor="review")
-                if work.state == "BLOCKED":
-                    findings += [f"no attempts left; {r}" for r in review_request(work)]
                 if work.state != "BUILD":
                     break  # HANDOFF (approved) or BLOCKED (budget after revise)
             diff = ws.diff()

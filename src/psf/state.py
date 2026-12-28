@@ -56,7 +56,26 @@ class WorkItem:
     verification: dict[str, Any] | None = None
     review: dict[str, Any] | None = None
     blocked_from: str | None = None
+    blocked_reason: str = ""        # as the ledger has it; why_blocked() puts it in words
     transitions: list[str] = field(default_factory=list)
+
+    def why_blocked(self) -> str:
+        """Why the item is BLOCKED, in words; empty when it is not."""
+        reason = self.blocked_reason
+        if self.state != "BLOCKED":
+            return ""
+        if reason == "retry budget exhausted":
+            found = [str(f) for f in (self.verification or {}).get("findings") or []]
+            found = [f for f in found if not f.lower().startswith("advisory")]
+            return "no attempts left; " + ("; ".join(found) or "the verification failed without a reason")
+        if reason == "review":
+            return f"no attempts left; the review asked for changes: {(self.review or {}).get('notes') or 'no notes'}"
+        if reason == "budget:max_minutes":
+            return "the run took longer than max_minutes"
+        for start, words in (("supervisor:", "the supervisor stopped the run: "), ("handoff:commit_failed:", "handoff commit failed: ")):
+            if reason.startswith(start):
+                return words + reason[len(start):].strip()
+        return reason or "no reason was recorded"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,7 +84,7 @@ class WorkItem:
             "artifact_digest": self.artifact_digest, "attempts": self.attempts,
             "max_attempts": self.max_attempts,
             "verification": self.verification, "review": self.review,
-            "transitions": self.transitions,
+            "blocked_reason": self.why_blocked(), "transitions": self.transitions,
         }
 
 
@@ -115,9 +134,9 @@ class Workflow:
                 work.state = p["to"]
                 work.transitions.append(f"{p['from']}->{p['to']}")
                 if p["to"] == "BLOCKED":
-                    work.blocked_from = p["from"]
+                    work.blocked_from, work.blocked_reason = p["from"], str(p.get("reason") or "")
                 elif p["from"] == "BLOCKED":
-                    work.blocked_from = None
+                    work.blocked_from, work.blocked_reason = None, ""
         if work is None:
             raise GateError(f"malformed event stream for {work_id}")
         return work
