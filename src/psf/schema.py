@@ -129,6 +129,18 @@ def read_raw(p: Path) -> Any:
         raise FactoryError(f"invalid factory definition:\n  - {p} is not valid YAML: {' '.join(str(e).split())}") from e
 
 
+def read_for_change(p: Path, *sections: str) -> dict[str, Any]:
+    """The factory file for a command that changes it; each of `sections` is a mapping in it."""
+    raw = read_raw(p)
+    raw = {} if raw is None else raw
+    for name, part in [("the file", raw), *((s, raw.get(s)) for s in sections if isinstance(raw, dict))]:
+        if part is not None and not isinstance(part, dict):
+            raise FactoryError(f"invalid factory definition:\n  - {p}: {name} must have `key: value` lines, not {type(part).__name__}. Nothing was changed")
+    for s in sections:
+        raw[s] = raw.get(s) or {}
+    return raw
+
+
 def load(path: str | Path) -> Factory:
     """Load and validate a factory definition from a file or directory."""
     p = Path(path)

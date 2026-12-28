@@ -20,7 +20,7 @@ from .schema import Factory
 from .state import GateError, WorkItem, Workflow
 from .supervisor import SupervisorState, evidence_bundle, supervise_step
 from . import verifygate
-from .workspace import Workspace
+from .workspace import Workspace, worktree_problem
 
 LEASE_TTL_SECONDS = 3600
 # States an interrupted run can be resumed from (the approved spec is kept).
@@ -361,6 +361,12 @@ class Foreman:
             if commit and use_git and work.state == "HANDOFF":
                 self._hold(work.id)
                 work = commit_handoff(self.wf, work, ws, goal, findings, hold=lambda: self._hold(work.id))
+            elif use_git and work.state == "HANDOFF" and ws.repo is not None:
+                problem = worktree_problem(ws.path, ws.repo, ws.branch or "")
+                if problem:     # the agent deleted .git: there is no diff to hand over
+                    self._hold(work.id)
+                    findings.append(problem)
+                    work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=f"handoff: {problem}")
         finally:
             if not use_git:
                 ws.cleanup()
