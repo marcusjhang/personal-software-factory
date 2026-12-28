@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 GATE_PATH = "scripts/pr-gate/pr_gate.py"
 CONFIG_PATH = "scripts/pr-gate/config.json"
@@ -267,10 +268,17 @@ def combine(results, names) -> dict:
     return out
 
 
+def all_docs(files, cfg: dict) -> bool:
+    return bool(files) and all(any_match(cfg["docs"], f) and not any_match(cfg["protected"], f) for f in files)
+
+
 def judge(pr: dict, comments, ci: dict, cfg: dict) -> "tuple[list[str], list[str]]":
     """(problems, waiting). The PR passes only when both are empty. Comments must be oldest first."""
     problems = structure_problems(pr["title"], pr["body"], pr["labels"], pr["files"], cfg, pr.get("gone", ()))
     waiting = []
+    if pr.get("behind") and not all_docs(pr["files"], cfg):
+        n = pr["behind"]
+        problems.insert(0, f"{n} commit{'s'[:n > 1]} behind `{pr['base']}`: bring the branch up to date, then redo the checks")
     for kind in required_kinds(pr["files"], pr["labels"], pr["body"], cfg):
         mine = [r for r in (parse_receipt(c["body"]) for c in comments if c["permission"] in WRITERS)
                 if r and r.get("kind") == kind and r.get("pr") == pr["number"] and r.get("sha") == pr["head"]]
@@ -349,6 +357,11 @@ def file_at(repo: str, path: str, ref: str) -> "bytes | None":
     return base64.b64decode(data["content"])
 
 
+def commits_behind(repo: str, base: str, head: str) -> int:
+    """Page 2 of one commit: the count without the diff. The PR's own `base.sha` is old, so ask by the branch name."""
+    return api(f"repos/{repo}/compare/{quote(base, safe='')}...{head}?per_page=1&page=2")["behind_by"]
+
+
 def load_pr(repo: str, number: int) -> dict:
     raw = api(f"repos/{repo}/pulls/{number}")
     files = api_pages(f"repos/{repo}/pulls/{number}/files?per_page=100")
@@ -361,6 +374,7 @@ def load_pr(repo: str, number: int) -> dict:
     return {"number": number, "title": raw["title"] or "", "body": raw["body"] or "", "state": raw["state"],
             "labels": [x["name"] for x in raw["labels"]], "files": sorted(names), "gone": gone,
             "head": raw["head"]["sha"], "base": raw["base"]["ref"], "default": default,
+            "behind": commits_behind(repo, raw["base"]["ref"], raw["head"]["sha"]),
             "rules": api(f"repos/{repo}/commits/{default}")["sha"]}
 
 
@@ -614,7 +628,8 @@ def judge_pr(repo: str, args) -> int:
     problems, waiting = judge(pr, load_comments(repo, args.pr), load_ci(repo, pr["head"], cfg["ci_checks"]), cfg)
     problems = extra + problems
     after = api(f"repos/{repo}/pulls/{args.pr}")
-    if after["head"]["sha"] != pr["head"] or after["base"]["ref"] != pr["base"]:
+    if after["head"]["sha"] != pr["head"] or after["base"]["ref"] != pr["base"] \
+            or commits_behind(repo, pr["base"], pr["head"]) != pr["behind"]:
         raise GateError("the PR's head or base moved while judging; run the gate again")
     state = "failure" if problems else "pending" if waiting else "success"
     print(f"pr-gate: #{args.pr} at {pr['head'][:12]}: {state}")
@@ -637,8 +652,7 @@ def docs_only(cfg: dict, cwd: Path) -> bool:
             continue
     else:
         return False
-    files = [f for f in changed if f]
-    return bool(files) and all(any_match(cfg["docs"], f) and not any_match(cfg["protected"], f) for f in files)
+    return all_docs([f for f in changed if f], cfg)
 
 
 def uses_gate(cwd: Path) -> bool:

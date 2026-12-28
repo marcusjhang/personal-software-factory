@@ -525,6 +525,7 @@ def test_long_blank_bodies_are_judged_quickly():
 
 def test_a_pr_into_another_branch_cannot_turn_the_commit_green(repo):
     repo.record_all()
+    repo.sh("git", "branch", "weak", "main")
     repo.gh(ref="weak")
     assert publish(repo).returncode == 0
     assert repo.gh()["statuses"][-1][2] == "context=pr-gate/weak"
@@ -654,3 +655,73 @@ def test_the_hook_does_not_guess_a_computed_folder(repo):
     # a `cd` on its own line counts: here the other checkout has no results yet
     repo.sh("git", "worktree", "add", "-q", "--detach", str(repo.tmp / "tree"), "HEAD~1")
     assert repo.hook(f"cd {repo.tmp / 'tree'}\ngh pr create").returncode == 2
+
+
+def move(repo, branch="main"):
+    """One more commit on a branch that is not checked out, as when another PR is merged."""
+    new = repo.sh("git", "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "another PR")
+    repo.sh("git", "update-ref", f"refs/heads/{branch}", new)
+
+
+def test_a_green_pr_fails_once_its_base_moves_on(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    move(repo)
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == 1 and "1 commit behind `main`" in p.stdout
+    assert p.stdout.count("  - ") == 1 and repo.gh()["statuses"][-1][1] == "state=failure"
+    move(repo)
+    assert "2 commits behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+    repo.sh("git", "merge", "-q", "--no-edit", "main")
+    repo.gh(head=repo.sh("git", "rev-parse", "HEAD"))
+    assert "behind" not in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout       # current again; the new commit needs new receipts
+
+
+def test_a_pr_is_compared_with_its_own_base(repo):
+    repo.sh("git", "branch", "release/1.0", "main")
+    move(repo)
+    repo.gh(ref="release/1.0")
+    assert "behind" not in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+    move(repo, "release/1.0")
+    assert "1 commit behind `release/1.0`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+@pytest.mark.parametrize("files, stops", [(["README.md", "docs/a.md"], False), (["README.md", "app.py"], True), (["AGENTS.md"], True)])
+def test_only_a_docs_pr_may_be_behind(repo, files, stops):
+    move(repo)
+    repo.gh(files=files)
+    assert ("behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout) is stops
+
+
+def test_the_gate_stops_when_github_cannot_say_how_far_behind(repo):
+    repo.gh(ref="gone")
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == g.CANNOT_JUDGE and repo.gh()["statuses"][-1][1] == "state=error"
+
+
+def test_a_base_branch_may_have_an_odd_name(repo):
+    repo.sh("git", "branch", "rel/50%25#1", "main")
+    move(repo, "rel/50%25#1")
+    repo.gh(ref="rel/50%25#1")
+    assert "1 commit behind `rel/50%25#1`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+def test_code_renamed_to_a_doc_is_not_a_docs_pr(repo):
+    move(repo)
+    repo.gh(files=["docs/a.md"], renamed={"docs/a.md": "app.py"})
+    assert "behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
+
+
+def test_a_base_that_moves_while_judging_stops_the_gate(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"            # the base moves while the comments are read
+    script.write_text(script.read_text().replace('if "/comments" in path: ', """if "/comments" in path:
+    new = subprocess.run(["git", "commit-tree", "main^{tree}", "-p", "main", "-m", "x"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "update-ref", "refs/heads/main", new], check=True)
+    """))
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == g.CANNOT_JUDGE and "moved while judging" in p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=error"
