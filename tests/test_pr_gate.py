@@ -778,7 +778,7 @@ def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo, da
 @pytest.mark.parametrize("why,shown", [
     ("fatal: not a git repository: /Users/ann lee/x", False), ("cannot open '/home/ann/x'", False), ("C:\\Users\\ann\\x", False), ("see ~/x", False),
     ("failed: error:/Users/ann/x", False), ("C:/Users/ann/x", False), ("file:///Users/ann/x", False), ("cannot open /.ann/x", False),
-    ("see https://github.com/o/r then /Users/ann", False), ("gh api repos/o/r/contents/.github/x.yml?ref=a failed: HTTP 502", True),
+    ("see https://github.com/o/r then /Users/ann", False), ("see https://github.com/o/r,/Users/ann", False), ("gh api repos/o/r/contents/.github/x.yml?ref=a failed: HTTP 502", True),
     ("gh api repos/o/r/pulls/7 failed: HTTP 502 (https://api.github.com/repos/o/r)", True), ("the PR's head or base moved while judging", True)])
 def test_a_public_status_never_names_a_local_path(why, shown):
     assert g.public_reason(g.GateError(why)) == (f"could not judge: {why}" if shown else "could not judge; the output of the gate says why")
@@ -862,6 +862,44 @@ def test_a_remote_without_a_clear_repo_stops_the_gate(repo, url):
     repo.gh()
     p = repo.gate("gate", "--pr", "7", "--status")
     assert p.returncode == g.CANNOT_JUDGE and "secret" not in p.stderr
-    assert ("pass --repo" if url else "No such remote 'deploy'") in p.stderr
+    assert "pass --repo" in p.stderr and "`deploy`" in p.stderr
     assert not repo.gh()["statuses"]
     assert repo.gate("gate", "--pr", "7", "--repo", "o/r").returncode == 1        # the name given by hand still works
+
+
+def test_the_older_gate_on_the_default_branch_is_told_the_repo(repo):
+    """On the PR that upgrades the template: the old gate would ask `gh repo view`, which names the other project."""
+    gate = repo.root / "scripts/pr-gate/pr_gate.py"
+    new = gate.read_text()
+    repo.sh("git", "switch", "-q", "main")
+    old = new.replace('if remote == "origin":', "if True:")
+    assert old != new
+    gate.write_text(old)
+    repo.sh("git", "commit", "-qam", "older gate")
+    repo.sh("git", "switch", "-q", "change")
+    repo.sh("git", "merge", "-q", "main")
+    gate.write_text(new)
+    two_remotes(repo)
+    repo.gh()
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == 1 and "judging with the gate from `main`" in p.stdout, p.stdout + p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=failure"
+
+
+@pytest.mark.parametrize("setting", ["", "remote: deploy\n"])
+def test_a_broken_config_does_not_leave_the_old_green(repo, setting):
+    repo.gh()
+    two_remotes(repo)
+    with (repo.root / "sdlc.yml").open("a") as f:
+        f.write(setting)
+    (repo.root / "scripts/pr-gate/config.json").write_text("{")
+    repo.sh("git", "commit", "-qam", "broken")
+    repo.gh(head=repo.sh("git", "rev-parse", "HEAD"))
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"
+    lines = script.read_text().split("\n", 1)
+    script.write_text(f"{lines[0]}\nimport sys\nif sys.argv[1:3] == ['repo', 'view']: print('other/project'); sys.exit()\n{lines[1]}")
+    p = repo.gate("gate", "--pr", "7", "--status")
+    assert p.returncode == g.CANNOT_JUDGE
+    assert repo.gh()["statuses"][-1][1] == "state=error"
+    fail_when("api repos/o/r/")                                           # which project it asked
+    assert ("HTTP 502" in repo.gate("gate", "--pr", "7").stderr) == bool(setting)

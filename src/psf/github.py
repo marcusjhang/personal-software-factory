@@ -76,7 +76,7 @@ def pr_target(root: str | Path) -> tuple[str, str | None]:
     rc, url, _ = _run(["git", "remote", "get-url", remote], cwd=root)
     repo = repo_from_url(url) if rc == 0 else ""
     if not repo:         # without the URL: it may hold a password
-        raise ValueError(f"`remote: {remote}` in sdlc.yml is not a git remote whose URL shows the GitHub repo")
+        raise ValueError(f"`remote: {remote}` in sdlc.yml is not a git remote whose URL shows an owner and a name")
     return remote, repo
 
 

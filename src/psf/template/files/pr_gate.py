@@ -549,12 +549,21 @@ def repo_name(args) -> str:
     """The repo that gets the PRs. With another remote than `origin`, `gh` would name the wrong one."""
     if args.repo:
         return args.repo
-    remote = local_config().get("remote", "origin") if (top() / CONFIG_PATH).exists() else "origin"
+    hint = "pass --repo <owner/name>"
+    try:
+        remote = local_config().get("remote", "origin") if (top() / CONFIG_PATH).exists() else "origin"
+    except GateError:            # judging reports the broken config; it must still find the PR, to replace an old success
+        adapter = top() / "sdlc.yml"
+        named = re.search(r"""^remote:\s*["']?([\w.-]+)""", adapter.read_text(encoding="utf-8"), re.M) if adapter.exists() else None
+        remote = named[1] if named else "origin"
     if remote == "origin":
         return run("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
-    name = repo_from_url(run("git", "remote", "get-url", remote))
+    try:
+        name = repo_from_url(run("git", "remote", "get-url", remote))
+    except GateError:
+        raise GateError(f"this checkout has no git remote `{remote}`; {hint}") from None
     if not name:         # without the URL: it may hold a password
-        raise GateError(f"the URL of the git remote `{remote}` does not show which GitHub repo it is; pass --repo <owner/name>")
+        raise GateError(f"the URL of the git remote `{remote}` does not show which GitHub repo it is; {hint}")
     return name
 
 
@@ -608,7 +617,7 @@ def trusted_rules(repo: str, pr: dict) -> "tuple[dict, int | None]":
             path = Path(d) / "pr_gate.py"
             path.write_bytes(script)
             print(f"pr-gate: judging with the gate from `{pr['default']}` at {pr['rules'][:12]}", flush=True)
-            return {}, subprocess.run([sys.executable, "-I", str(path), *sys.argv[1:]],
+            return {}, subprocess.run([sys.executable, "-I", str(path), *sys.argv[1:], "--repo", repo],
                                       env=dict(os.environ, PR_GATE_TRUSTED="1")).returncode
     return parse_config(config, pr["default"]), None
 
@@ -632,7 +641,7 @@ def status_context(pr: dict) -> str:
 
 def public_reason(why: Exception) -> str:
     """Everyone can read a status, so a reason that names a local path, and with it a user, stays in the terminal."""
-    has_path = re.search(r"""(?<![\w./-])/\S|\\""", re.sub(r"https?://\S+", "", str(why)))
+    has_path = re.search(r"""(?<![\w./-])/\S|\\""", re.sub(r"https?://[\w.-]+(:\d+)?", "url", str(why)))
     return "could not judge; the output of the gate says why" if has_path else f"could not judge: {why}"
 
 

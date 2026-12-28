@@ -58,3 +58,20 @@ def test_a_wrong_remote_pushes_nothing_and_keeps_the_work(two, capsys, setting):
     assert (code, item["state"]) == (0, "DONE")
     assert "no draft PR" in text and "remote" in text
     assert not any(pushed.values()) and not calls
+
+
+def test_after_a_lost_answer_it_looks_for_the_pr_in_the_same_repo(two, capsys, monkeypatch):
+    from dataclasses import replace
+
+    from psf import github
+    from psf.durability import Durability
+
+    asked, record = [], Durability.record_effect
+
+    def lost(self, *args, **kwargs):
+        item = record(self, *args, **kwargs)
+        return replace(item, status="UNKNOWN")
+    monkeypatch.setattr(Durability, "record_effect", lost)
+    monkeypatch.setattr(github, "find_pr_for_branch", lambda branch, repo=None: asked.append(repo))
+    two(capsys, "remote: deploy\n")
+    assert asked == ["o/r"]
