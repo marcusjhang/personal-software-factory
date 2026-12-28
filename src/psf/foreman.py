@@ -76,13 +76,23 @@ class Foreman:
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
         self._log_agent(work.id)
-        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approve": approve, "mode": self.factory.mode}, actor="foreman", work_id=work.id)
+        approver = self._spec_approver(approve)
+        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approver": approver}, actor="foreman", work_id=work.id)
         self._acquire(work.id)
         try:
-            return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
+            return self._run(work, goal, approver=approver, repo=repo, use_git=use_git, finish=finish,
                              commit=commit)
         finally:
             self._release(work.id)
+
+    def _spec_approver(self, approve: bool) -> str:
+        """Who approves the spec of this run; "" is nobody yet, so it waits for the owner. In YOLO mode the policy
+        does; in HITL it needs the owner (or the flag). Decided once, at the start: a resume must not decide again."""
+        if self.factory.autonomous:
+            return "policy:auto:yolo"
+        if not self.factory.spec_approval:
+            return "policy:auto"
+        return "owner" if approve else ""
 
     # -- lease ----------------------------------------------------------------
 
@@ -131,7 +141,7 @@ class Foreman:
         except Exception:  # noqa: BLE001 - optional; factories may omit roles
             return ""
 
-    def _run(self, work: WorkItem, goal: str, *, approve: bool, repo, use_git: bool,
+    def _run(self, work: WorkItem, goal: str, *, approver: str, repo, use_git: bool,
              finish: bool, commit: bool = False) -> RunResult:
         if work.state == "INTAKE":
             work = self.wf.transition(work, "TRIAGE", actor="foreman")
@@ -158,13 +168,9 @@ class Foreman:
         spec = spec_res.output or {"title": goal}
         work = self.wf.record_spec(work, spec, actor="spec")
 
-        # Gate: READY requires an approval bound to the spec digest. In YOLO mode
-        # the policy auto-approves; in HITL it needs the owner (or the flag).
-        autonomous = self.factory.autonomous
-        if self.factory.spec_approval and not autonomous and not approve:
+        # Gate: READY requires an approval bound to the spec digest.
+        if not approver:
             return RunResult(work)  # durable wait in SPEC_REVIEW
-        approver = "policy:auto:yolo" if autonomous else (
-            "owner" if self.factory.spec_approval else "policy:auto")
         work = self.wf.approve_spec(work, approver=approver)
 
         seed = repo if (repo is not None and not use_git and self.factory.verify_commands) else None
@@ -189,15 +195,13 @@ class Foreman:
             raise GateError(f"{work_id} is {work.state}, not resumable ({hint})")
         if work.state in EARLY:
             options = work.options or {}
-            # The spec is not approved yet: who approves it was decided at the run, not by what the factory file says now.
-            self.factory.mode = "yolo" if options.get("mode") == "yolo" else "hitl"
             self._acquire(work_id, take_dead=True)
             try:
                 self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],
                                                    "workspace_kept": False}, actor="foreman", work_id=work_id)
                 self._log_agent(work_id)
                 commit = commit or bool(options.get("commit"))
-                return self._run(work, work.goal, approve=options.get("approve") is True, repo=repo,
+                return self._run(work, work.goal, approver=str(options.get("approver") or ""), repo=repo,
                                  use_git=use_git or commit or bool(options.get("git")), finish=finish, commit=commit)
             finally:
                 self._release(work_id)

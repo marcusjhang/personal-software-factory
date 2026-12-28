@@ -76,6 +76,27 @@ def test_the_mode_of_the_run_decides_who_approves_not_the_file(git_repo, capsys,
     assert item["state"] == ends
 
 
+@pytest.mark.parametrize("bad", BAD)
+def test_the_approval_gate_of_the_run_holds_when_the_file_drops_it_later(git_repo, capsys, bad):
+    _, item, _, _ = run(git_repo, capsys, bad, times=1, args=["--no-approve"])
+    factory = git_repo / "factory/factory.yml"
+    raw = yaml.safe_load(factory.read_text())
+    raw.setdefault("gates", {})["spec_approval"] = False
+    factory.write_text(yaml.safe_dump(raw))
+    code, _, item = go_on(item, git_repo, capsys)
+    assert (code, item["state"]) == (3, "SPEC_REVIEW") and not item["approval_digest"]
+
+
+@pytest.mark.parametrize("mode, gate, approve, who", [
+    ("yolo", True, False, "policy:auto:yolo"), ("hitl", False, False, "policy:auto"), ("hitl", True, True, "owner"), ("hitl", True, False, "")])
+def test_who_approves_the_spec(tmp_path, mode, gate, approve, who):
+    factory = make_factory(tmp_path)
+    factory.mode = mode
+    factory.gates["spec_approval"] = gate
+    work = Foreman(factory, Workflow(EventLog(tmp_path / "l.db"))).run("g", approve=approve).work
+    assert (work.approval_actor or "") == who and (work.state == "SPEC_REVIEW") == (not who)
+
+
 def test_git_of_the_run_still_holds_without_commit(git_repo, capsys):
     _, item, _, _ = run(git_repo, capsys, "spec", times=1, args=["--git"])
     assert go_on(item, git_repo, capsys)[0] == 0
@@ -89,7 +110,7 @@ def early(tmp_path, monkeypatch, runner=None):
     d = Durability(tmp_path / "d.db")
     f = Foreman(make_factory(tmp_path), Workflow(EventLog(tmp_path / "l.db")), durability=d, runner=runner)
     work = f.wf.transition(f.wf.create("g"), "TRIAGE")
-    f.wf.log.append("RunOptions", {"git": False, "commit": False, "approve": True, "mode": "hitl"}, work_id=work.id)
+    f.wf.log.append("RunOptions", {"git": False, "commit": False, "approver": "owner"}, work_id=work.id)
     return f, d, work
 
 
@@ -147,7 +168,7 @@ def test_audit_lists_a_run_killed_before_its_build(tmp_path):
     wf = Foreman(make_factory(tmp_path), Workflow(EventLog(tmp_path / "l.db"))).wf
     old = wf.transition(wf.create("old"), "TRIAGE")
     new = wf.transition(wf.create("new"), "TRIAGE")
-    wf.log.append("RunOptions", {"git": False, "commit": False, "approve": True}, work_id=new.id)
+    wf.log.append("RunOptions", {"git": False, "commit": False, "approver": "owner"}, work_id=new.id)
     detail = audit_orphans(wf.log, wf, tmp_path / "none.db").detail
     assert new.id in detail and old.id not in detail
 
