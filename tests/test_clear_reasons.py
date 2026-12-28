@@ -207,9 +207,9 @@ def test_a_worktree_that_takes_too_long_leaves_nothing_half_done(busy, capsys, m
                 time.sleep(0.5)
                 raise KeyboardInterrupt
             return real(self, *args, **kwargs)
-        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        with monkeypatch.context() as m:
             m.setattr(subprocess.Popen, "communicate", interrupted)
-            main(["run", "x", "--no-ask", "--commit", "--runner", "mock"])
+            assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 130
     else:
         assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
         assert "gave no answer in 1 seconds" in capsys.readouterr().err
@@ -323,14 +323,14 @@ def test_a_second_ctrl_c_in_the_clean_up_deletes_nothing_on_the_branch(busy, cap
 
     def run_or_stop(cmd, *args, **kwargs):
         return stop() if cmd[:3] == ["git", "worktree", "remove"] else real_run(cmd, *args, **kwargs)
-    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+    with monkeypatch.context() as m:
         if at == "rename":
             m.setattr("pathlib.Path.rename", stop)
         elif at == "git":
             m.setattr(subprocess, "run", run_or_stop)
         else:
             m.setattr("psf.workspace.shutil.rmtree", delete_half)
-        main(["run", "x", "--no-ask", "--commit", "--runner", "mock"])
+        assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 130
     hook.unlink()
     monkeypatch.setattr("psf.workspace.WORKTREE_TIMEOUT_SECONDS", 60)
     work_id = EventLog(busy / ".psf/factory.db").last().work_id

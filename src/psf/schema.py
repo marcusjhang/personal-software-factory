@@ -129,6 +129,18 @@ def read_raw(p: Path) -> Any:
         raise FactoryError(f"invalid factory definition:\n  - {p} is not valid YAML: {' '.join(str(e).split())}") from e
 
 
+def read_for_change(p: Path, *sections: str) -> dict[str, Any]:
+    """The factory file for a command that changes it; each of `sections` is a mapping in it."""
+    raw = read_raw(p)
+    raw = {} if raw is None else raw
+    for name, part in [("the file", raw), *((s, raw.get(s)) for s in sections if isinstance(raw, dict))]:
+        if part is not None and not isinstance(part, dict):
+            raise FactoryError(f"invalid factory definition:\n  - {p}: {name} must have `key: value` lines, not {type(part).__name__}. Nothing was changed")
+    for s in sections:
+        raw[s] = raw.get(s) or {}
+    return raw
+
+
 def load(path: str | Path) -> Factory:
     """Load and validate a factory definition from a file or directory."""
     p = Path(path)
@@ -263,9 +275,12 @@ def validate(raw: Any, *, base_dir: Path) -> list[str]:
         if not isinstance(quorum, int) or isinstance(quorum, bool) or quorum not in (1, 2):
             errors.append("gates.verify_quorum must be an integer, 1 or 2")
 
-    feedback = raw.get("feedback") or {}
-    if not isinstance(feedback, dict):
-        errors.append("feedback must be a mapping")
+    if not isinstance(raw.get("runnerOptions") or {}, dict):
+        errors.append("runnerOptions must be a mapping")
+
+    feedback = {} if raw.get("feedback") is None else raw["feedback"]
+    if not isinstance(feedback, dict):      # `feedback: off` is meant as an opt-out, so it is not taken for the default
+        errors.append("feedback must be a mapping, such as `feedback: {mode: 'off'}`")
     else:
         if "upstream" in feedback and not isinstance(feedback["upstream"], str):
             errors.append("feedback.upstream must be a string (owner/repo)")

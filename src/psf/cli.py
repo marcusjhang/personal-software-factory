@@ -18,23 +18,29 @@ from .foreman import Foreman
 from .improve import run_improvement
 from .scaffold import (DEFAULT_UPSTREAM, Lock, digest, factory_file,
                        render_template, write_lock, write_scaffold)
-from .schema import FactoryError, load as load_factory, read_raw
+from .schema import FactoryError, load as load_factory, read_for_change
 from .state import GateError, Workflow
 
 DEFAULT_FACTORY = "factory"
 DEFAULT_LEDGER = ".psf/factory.db"
 
+def _factory_here(factory: str) -> Path | None:
+    """The factory of a feedback command. In a subfolder the one of the repo counts: it may hold an opt-out. None: no factory."""
+    path = Path(factory)
+    if path != Path(DEFAULT_FACTORY) or factory_file(path).exists():
+        return path
+    here = Path.cwd()
+    while not (here / ".git").exists() and here != here.parent:
+        here = here.parent
+        if factory_file(here / DEFAULT_FACTORY).is_file():
+            return here / DEFAULT_FACTORY
+    return None
+
+
 def _feedback_cfg(args) -> tuple[str | None, str]:
-    path = Path(args.factory)
-    if path == Path(DEFAULT_FACTORY) and not factory_file(path).exists():
-        here = Path.cwd()       # in a subfolder the file of the repo counts: it may hold an opt-out
-        while not (here / ".git").exists() and here != here.parent:
-            here = here.parent
-            if factory_file(here / DEFAULT_FACTORY).is_file():
-                path = here / DEFAULT_FACTORY
-                break
-        else:
-            return None, "hint"
+    path = _factory_here(args.factory)
+    if path is None:
+        return None, "hint"
     factory = load_factory(path)        # a broken file is an error for the same reason
     fb = getattr(factory, "feedback", {}) or {}
     mode = fb.get("mode") or ("auto" if fb.get("publish") else "hint")
@@ -47,9 +53,9 @@ def _set_feedback(*, mode: str | None = None, upstream: str | None = None,
 
     import yaml
 
-    p = factory_file(factory_path)
-    raw = read_raw(p) or {}
-    fb = raw.setdefault("feedback", {})
+    p = factory_file(_factory_here(factory_path) or factory_path)
+    raw = read_for_change(p, "feedback")
+    fb = raw["feedback"]
     if mode is not None:
         fb["mode"] = mode
         fb.pop("publish", None)
@@ -304,7 +310,7 @@ def _set_mode(mode: str, factory_path: str = "factory") -> Path:
     import yaml
 
     p = factory_file(factory_path)
-    raw = read_raw(p) or {}
+    raw = read_for_change(p)
     raw["mode"] = mode
     # yolo/hitl are not YAML booleans, but quote for safety/consistency
     text = yaml.safe_dump(raw, sort_keys=False)
@@ -329,14 +335,14 @@ def _set_harness(value: str, *, model: str | None = None, permissions: str | Non
     import yaml
 
     p = factory_file(factory_path)
-    raw = read_raw(p) or {}
+    raw = read_for_change(p, "runnerOptions")
     raw["runner"] = "subprocess"
     cmd = [sys.executable, "-m", f"psf.adapters.{value}"]
     if model:
         cmd += ["--model", model]
     if permissions:
         cmd += ["--permissions", permissions]
-    ro = raw.setdefault("runnerOptions", {})
+    ro = raw["runnerOptions"]
     ro["command"] = cmd
     if permissions:
         ro["permissions"] = permissions
@@ -404,7 +410,8 @@ def _git_error(e: subprocess.SubprocessError) -> str:
     said = getattr(e, "stderr", None) or ""
     if isinstance(e, subprocess.TimeoutExpired):        # its stderr is bytes, and half a story
         said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds; a hook or a filter of the repo may be slow"
-    return "git failed: " + _printable((said or str(e))[-300:])
+    said = said.strip() or str(e)
+    return "git failed: " + _printable(said if len(said) <= 1600 else f"{said[:600]}\n[...]\n{said[-1000:]}")
 
 
 def _git_head_error() -> str:
@@ -429,7 +436,27 @@ def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
         agent = ["--command", args.command if args.command.isprintable() else "<the same command>"]
     else:
         agent = ["--runner", "subprocess"] if getattr(args, "runner", None) == "subprocess" else []
-    return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, git_flag, *map(shlex.quote, agent)])
+    return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, *filter(None, [git_flag]), *map(shlex.quote, agent)])
+
+
+def _stopped(args, wf, work_id: str, resume: str) -> int:
+    """After Ctrl-C: where the item is, and how to go on from there."""
+    import shlex
+
+    from .foreman import resumable
+
+    w = wf.fold(work_id)
+    ledger = f" --ledger {shlex.quote(args.ledger)}" if args.ledger != DEFAULT_LEDGER else ""
+    if resumable(w):
+        how = resume
+    elif w.state == "HANDOFF" or w.blocked_from == "HANDOFF":
+        how = f"psf{ledger} handoff {work_id}"
+    elif w.state == "BLOCKED":
+        how = f"psf{ledger} unblock {work_id}, and then {resume}"
+    else:
+        how = ""
+    print(f"stopped: {work_id} is {w.state}" + (f"\n  to go on: {how}" if how else ""), file=sys.stderr)
+    return 130
 
 
 def _forget_git_variables() -> None:
@@ -496,6 +523,10 @@ def cmd_run(args) -> int:
     except subprocess.SubprocessError as e:
         print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        if not foreman.work_id:
+            raise
+        return _stopped(args, wf, foreman.work_id, _printable(_resume_command(args, factory, foreman.work_id, git_flag)))
     ok, msg = log.verify_chain()
     work = result.work
     print(f"{work.id}  {work.state}  {work.goal}")
@@ -576,6 +607,12 @@ def cmd_eval_e2e_live(args) -> int:
 def cmd_cancel(args) -> int:
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
+    if w.state == "BLOCKED" and w.blocked_from == "HANDOFF":
+        print(f"{w.id} cannot be cancelled: its work is approved and only has to be saved, with `psf handoff {w.id}`", file=sys.stderr)
+        return 5
+    if w.state == "BLOCKED":
+        print(f"{w.id} is BLOCKED. Run `psf unblock {w.id}` first, and then `psf cancel {w.id}`", file=sys.stderr)
+        return 5
     w = wf.transition(w, "CANCELLED", actor="owner", reason=args.reason or "cancelled by owner")
     print(f"{w.id}  {w.state}")
     return 0
@@ -679,6 +716,8 @@ def cmd_resume(args) -> int:
     except subprocess.SubprocessError as e:
         print(f"{args.work_id}: {_git_error(e)}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        return _stopped(args, wf, args.work_id, "run the same command again")
     ok, msg = log.verify_chain()
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
@@ -766,8 +805,9 @@ def cmd_feedback(args) -> int:
         print("feedback: OFF — nothing will be sent; re-enable with `psf feedback opt-in`")
         return 0
     if args.action == "opt-in":
-        if factory_file(args.factory).exists():
-            load_factory(args.factory)      # before it is written, not after
+        path = _factory_here(args.factory)
+        if path is not None and factory_file(path).exists():
+            load_factory(path)      # before it is written, not after
         mode = "auto" if getattr(args, "auto", False) else "hint"
         _set_feedback(mode=mode, factory_path=args.factory)
         upstream, _ = _feedback_cfg(args)
@@ -1427,6 +1467,9 @@ def main(argv: list[str] | None = None) -> int:
     except (FactoryError, GateError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 5
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

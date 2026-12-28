@@ -123,8 +123,8 @@ def test_a_run_killed_after_a_failed_build_builds_again(git_repo, capsys, monkey
         raise KeyboardInterrupt
     with monkeypatch.context() as m:
         m.setattr(Workflow, "record_verification", killed)
-        with pytest.raises(KeyboardInterrupt):
-            run(git_repo, capsys, "implement", times=1, how=HALF, args=["--git"])
+        code, *_ = run(git_repo, capsys, "implement", times=1, how=HALF, args=["--git"])
+    assert code == 130
     capsys.readouterr()
     main(["status", "--json"])
     item = json.loads(capsys.readouterr().out)[-1]

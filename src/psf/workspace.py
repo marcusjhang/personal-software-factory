@@ -8,6 +8,7 @@ collide. Handoff turns the workspace state into a reviewable diff.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import shutil
@@ -15,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from .canonical import clean_text
@@ -58,10 +60,18 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
         return "`" + shlex.join(["git", "-C", str(repo), "worktree", *args]) + "`"
 
     then = (f"move it away, make the worktree again with {command('add', '-f', '-f', str(path), branch)}, put the files back, "
-            "and then run `psf handoff`") if branch else "move it away, and run this again"
+            f"and then run `psf handoff {path.name}`") if branch else "move it away, and run this again"
+    def common(folder: Path) -> str:
+        p = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(folder), capture_output=True, text=True, errors="surrogateescape")
+        return os.path.realpath(folder / p.stdout.rstrip("\n")) if p.returncode == 0 else ""
+
     top = git("rev-parse", "--show-toplevel")
+    if top and common(path) != common(repo):        # an agent ran `git init` in it, for example
+        return (f"{path} is a git repo of its own, not a worktree of {repo}: its .git was replaced. Nothing was changed. "
+                f"Look at what is in that folder, {then.replace('put the files back', 'put the files back without that .git')}")
     if not top or os.path.realpath(top) != os.path.realpath(path):      # git here would work on the repo around it
-        return f"{path} is not a git worktree of its own: it has no .git that works. Nothing was changed. Look at what is in that folder, {then}"
+        said = "" if top else subprocess.run(["git", "status"], cwd=str(path), capture_output=True, text=True, errors="replace").stderr.strip()[:400]
+        return f"{path} is not a git worktree of its own: it has no .git that works{f' (git says: {said})' if said else ''}. Nothing was changed. Look at what is in that folder, {then}"
     try:
         mark = (Path(git("rev-parse", "--absolute-git-dir")) / "locked").read_text(errors="replace").strip()
     except OSError:
@@ -73,15 +83,25 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
     return ""
 
 
-def _removed(path: Path) -> Path:
-    """Where a half checkout goes before it is deleted."""
-    return path.with_name(f".{path.name}.removed")
+def _delete(folder: Path) -> None:
+    """Delete it, also when a hook made folders in it read-only."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.is_dir() and not folder.is_symlink():
+        with contextlib.suppress(OSError):
+            os.chmod(folder, 0o700)
+        for top, folders, _ in os.walk(folder):     # top down: each is opened before os.walk goes in
+            for name in folders:
+                if not os.path.islink(os.path.join(top, name)):
+                    with contextlib.suppress(OSError):      # of another user: it stays, and is in nobody's way
+                        os.chmod(os.path.join(top, name), 0o700)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _forget_stopped(path: Path, repo: Path) -> None:
     """Clear what a stopped git or a stopped clean-up left of a worktree whose folder is gone. git keeps such a registration
     for ever while it has git's own mark; one that a person locked stays."""
-    shutil.rmtree(_removed(path), ignore_errors=True)
+    for half in path.parent.glob(f".{path.name}.removed*"):
+        _delete(half)
     listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=str(repo), capture_output=True, text=True, errors="surrogateescape")
     for entry in listing.stdout.split("\n\n"):
         lines = entry.splitlines()
@@ -104,16 +124,28 @@ def _add_worktree(cmd: list[str], path: Path, repo: Path) -> None:
         except (AttributeError, OSError):       # none left; or a system without process groups
             pass
         p.wait()
+        half = path.with_name(f".{path.name}.removed-{uuid.uuid4().hex[:8]}")       # a new name: an old one may still be there
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o700)       # a hook can have made it read-only
         try:
-            path.rename(_removed(path))     # in one step: stopped halfway through a delete, the folder would look like a worktree
-        except OSError:     # git had not made it yet
-            pass
+            path.rename(half)       # in one step: stopped halfway through a delete, the folder would look like a worktree
+        except OSError:     # git had not made it yet; or it cannot move, and without .git it is not taken for a worktree
+            with contextlib.suppress(OSError):
+                (path / ".git").unlink()
+        if ref_lock:        # its git is gone, and nothing else makes this branch
+            with contextlib.suppress(OSError):
+                ref_lock.unlink()
         subprocess.run(["git", "worktree", "remove", "-f", "-f", str(path)], cwd=str(repo), capture_output=True)
-        shutil.rmtree(_removed(path), ignore_errors=True)
+        _delete(half)
         problem = worktree_problem(path, repo) if path.exists() else ""
         if problem:
             raise GateError(problem) from None
 
+    where = subprocess.run(["git", "rev-parse", "--git-path", f"refs/heads/psf/{path.name}.lock"], cwd=str(repo), capture_output=True,
+                           text=True, errors="surrogateescape")
+    ref_lock = repo / where.stdout.rstrip("\n") if where.returncode == 0 else None
+    if ref_lock and ref_lock.exists():      # not ours: git will name it
+        ref_lock = None
     # LANGUAGE: git translates the mark that worktree_problem() reads.
     p = subprocess.Popen(cmd, cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
                          env={**os.environ, "LANGUAGE": "C"})
@@ -124,7 +156,10 @@ def _add_worktree(cmd: list[str], path: Path, repo: Path) -> None:
         raise
     if p.returncode < 0:        # killed from outside
         clean_up()
-    if p.returncode:        # else git has cleaned up after itself
+    if p.returncode > 0 and (path / ".git").exists() and not worktree_problem(path, repo):
+        err = (f"{err.strip()}\nThe post-checkout hook of the repo failed (exit code {p.returncode}). The worktree is whole and stays, and the hook "
+               f"will not run again: do by hand what it had to do in {path}, or go on without it").strip()
+    if p.returncode:        # git has cleaned up after itself, or only a hook failed
         raise subprocess.CalledProcessError(p.returncode, cmd, out, err)
 
 
@@ -176,6 +211,8 @@ class Workspace:
     def diff(self) -> str:
         """Return a unified diff of the workspace (git) or a listing (temp)."""
         if self.repo is not None and not self.is_temp:
+            if worktree_problem(self.path, self.repo):
+                return ""       # git would show the changes of the repo around it
             r = subprocess.run(["git", "diff", "--no-color", "HEAD"], cwd=str(self.path),
                                capture_output=True, text=True, errors="replace")
             if r.stdout.strip():
@@ -190,6 +227,8 @@ class Workspace:
         """True when a git worktree has uncommitted (staged, unstaged or untracked) changes."""
         if self.is_temp or self.repo is None or not self.path.exists():
             return False
+        if worktree_problem(self.path, self.repo):
+            return True         # git cannot tell; keep it
         r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
                            capture_output=True, text=True, errors="replace")
         return r.returncode != 0 or bool(r.stdout.strip())
