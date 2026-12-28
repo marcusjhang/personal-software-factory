@@ -454,7 +454,8 @@ def output_of(p: subprocess.Popen):
             yield chunk
         elif stop is not None:
             break
-    print("pr-gate: the command ended, but a process it started is still running; not waiting for it", flush=True)
+    print("\npr-gate: the command ended, but a process it started is still running. Its output is closed now, so it may stop. "
+          "If the check needs it, `wait` for it, or send its output to a file.", flush=True)
 
 
 def cmd_run_check(_args) -> int:
@@ -468,7 +469,8 @@ def cmd_run_check(_args) -> int:
     for command in cfg["check"]:
         print(f"$ {command}", flush=True)
         # Python's cache folders would make the commit look changed in a repo that does not ignore them.
-        p = subprocess.Popen(command, shell=True, cwd=top(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        # No input: a check that asks for some would wait forever when nobody is there to answer.
+        p = subprocess.Popen(command, shell=True, cwd=top(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         for chunk in output_of(p):
             log.update(chunk)
@@ -657,7 +659,11 @@ SHELL_WORD = re.compile(r"""((?:"[^"]*"|'[^']*'|[^\s"'])+)\s+""")          # quo
 
 def is_pr_create(command: str) -> bool:
     """`gh pr create`, with options before or after `pr`. Reads word by word and visits each place once, so it stays fast."""
-    text = command.replace("\\\n", " ")
+    joined = command.replace("\\\n", "")                         # as the shell reads it, also inside a word
+    return any(_is_pr_create(text) for text in {joined, command.replace("\\\n", " ")})
+
+
+def _is_pr_create(text: str) -> bool:
     todo, seen = [(m.end(), False) for m in re.finditer(r"\bgh\s+", text)], set()
     while todo:
         at, after_pr = place = todo.pop()

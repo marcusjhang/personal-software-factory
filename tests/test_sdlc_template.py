@@ -392,3 +392,123 @@ def test_files_that_all_import_each_other_are_read_once(root, monkeypatch):
     monkeypatch.setattr(type(root), "read_text", lambda self, *a, **k: reads.append(self.name) or real(self, *a, **k))
     assert sdlc._imports(root / "CLAUDE.md", root / "AGENTS.md") is False
     assert len(reads) <= 42
+
+
+# --- folders whose names differ only in case ----------------------------------------------------------------------
+
+@pytest.fixture
+def capitals(root):
+    """A repo with Scripts/ and Docs/, as many Mac projects have."""
+    (root / ".git").rmdir()
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=root, check=True,
+                                    capture_output=True, text=True).stdout
+    git("init", "-q", "-b", "main")
+    for name in ("Scripts/build.sh", "Docs/notes.md"):
+        (root / name).parent.mkdir()
+        (root / name).write_text("mine\n")
+    if not (root / "scripts").exists():
+        pytest.skip("this disk tells Scripts and scripts apart, so nothing can clash")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    return root, git
+
+
+def fix_from(text):
+    return next(line.strip() for line in text.splitlines() if line.strip().startswith("git "))
+
+
+@pytest.mark.parametrize("added_first", [False, True])
+def test_install_says_how_to_track_the_gate_in_a_repo_with_a_scripts_folder(capitals, capsys, added_first):
+    root, git = capitals
+    (root / "sdlc.yml").unlink()
+    assert main(["template", "init", "--kind", "mac-app", "--project", "demo", "--check", "true"]) == 0
+    text = capsys.readouterr().out
+    assert "Scripts" in text
+    if added_first:
+        git("add", "-A")
+        assert "Scripts/pr-gate/pr_gate.py" in git("ls-files")
+        assert any("scripts/pr-gate/pr_gate.py" in e for e in errors(root))
+        main(["template", "doctor"])
+        text = capsys.readouterr().out
+    subprocess.run(fix_from(text), shell=True, cwd=root, check=True)
+    git("add", "-A")
+    git("commit", "-qm", "gate")
+    files = git("ls-files").splitlines()
+    assert "scripts/pr-gate/pr_gate.py" in files and "docs/SDLC.md" in files and "Scripts/pr-gate/pr_gate.py" not in files
+    assert "Scripts/build.sh" in files and "Docs/notes.md" in files
+    assert errors(root) == [] and git("status", "--porcelain") == ""
+    assert main(["template", "install"]) == 0 and "Scripts" not in capsys.readouterr().out
+
+
+def recorded(git):
+    return [f for f in git("ls-files").splitlines() if "pr_gate.py" in f]
+
+
+def test_a_folder_renamed_only_on_disk_is_still_a_clash(capitals):
+    """git keeps the spelling in its index, so `git add` would still record Scripts/pr-gate."""
+    root, git = capitals
+    (root / "Scripts").rename(root / "tmp")
+    (root / "tmp").rename(root / "scripts")
+    assert git("status", "--porcelain", "--", "scripts") == ""
+    ok(root)
+    found = [e for e in errors(root) if "ignorecase" in e]
+    assert found
+    git("add", "-A")
+    assert recorded(git) == ["Scripts/pr-gate/pr_gate.py"]
+    subprocess.run(fix_from("\n".join(errors(root))), shell=True, cwd=root, check=True)
+    assert recorded(git) == ["scripts/pr-gate/pr_gate.py"] and errors(root) == []
+
+
+def test_both_spellings_tracked_is_repaired_even_with_staged_edits(capitals):
+    root, git = capitals
+    ok(root)
+    git("add", "-A")
+    gate = "scripts/pr-gate/pr_gate.py"
+    git("-c", "core.ignorecase=false", "update-index", "--add", "--", gate)
+    assert len(recorded(git)) == 2
+    (root / "sdlc.yml").write_text((root / "sdlc.yml").read_text() + "# edited\n")
+    ok(root)
+    subprocess.run(fix_from("\n".join(errors(root))), shell=True, cwd=root, check=True)
+    assert recorded(git) == [gate] and errors(root) == []
+    git("add", "-A")
+
+
+def test_a_tracked_name_that_is_not_utf8_does_not_stop_the_template(capitals):
+    root, git = capitals
+    blob = git("hash-object", "-w", "Scripts/build.sh").strip()
+    subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b",caf\xe9.txt"], cwd=root, check=True)
+    ok(root)
+    assert any("ignorecase" in e for e in errors(root))
+
+
+def test_the_rule_about_accounts_reaches_every_repo_and_upgrades(root):
+    owners = {i.path: i.owner for i in sdlc.render(parse_adapter(starter("demo", "python", ["x"], "local"))) if "fewest rights" in i.text}
+    assert owners and sdlc.SEEDED not in owners.values()
+
+
+def test_an_upgrade_keeps_paths_that_were_tracked_by_hand(capitals):
+    root, git = capitals
+    ok(root)
+    git("-c", "core.ignorecase=false", "update-index", "--add", "--", *[i.path for i in sdlc.render(parse_adapter((root / "sdlc.yml").read_text()))])
+    git("add", "-A")
+    git("commit", "-qm", "gate")
+    gate, lock = root / "scripts/pr-gate/pr_gate.py", json.loads((root / sdlc.LOCK_REL).read_text())
+    gate.write_text("# an older gate\n")
+    lock["files"]["scripts/pr-gate/pr_gate.py"]["sha256"], lock["template"] = sdlc.sha("# an older gate\n"), "0.2.0"
+    (root / sdlc.LOCK_REL).write_text(json.dumps(lock))
+    git("commit", "-qam", "as 0.2.0")
+    ok(root)
+    git("add", "-A")
+    changed = git("diff", "--cached", "--name-only").splitlines()
+    assert sorted(changed) == ["scripts/pr-gate/pr_gate.py", sdlc.LOCK_REL] and errors(root) == []
+
+
+def test_a_mac_app_with_web_parts_counts_their_tests_and_styles():
+    from psf.adapter import KINDS
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate", sdlc.TEMPLATE / "files/pr_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    mac = KINDS["mac-app"]
+    assert gate.any_match(mac["tests"], "src/ui.test.ts") and gate.any_match(mac["tests"], "src/__tests__/ui.ts")
+    assert gate.any_match(mac["tiny"], "src/app.css") and not gate.any_match(mac["tests"] + mac["tiny"], "src/ui.ts")

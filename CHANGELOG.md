@@ -2,6 +2,22 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.5 — 2026-12-28
+
+Fixes found by repos that adopted the SDLC template (template 0.2.4). Evidence is in the PR.
+
+### Fixed
+- In a repo with a folder such as `Scripts/`, git on a Mac recorded the gate as `Scripts/pr-gate`, where the gate cannot find it. `psf template install`
+  now gives the one command that records the right path, and `psf template doctor` reports it until that is done.
+- The PR hook also stops `gh pr create` when a `\` line break falls inside a word.
+- `run-check` gives the check no input, so a check that asks for some no longer waits forever.
+- `run-check` says that the output of a process the check left running is closed, and what to do about it.
+
+### Changed
+- `mac-app`: tests beside the code (`*.test.*`, `*.spec.*`, `__tests__/`) count as tests, and CSS counts as styling, for apps with a web part.
+- Review rules: a new or changed permission needs a test for who may and for who may not; an edit to a migration that already ran blocks the merge.
+- Whoever verifies a change uses the account with the fewest rights that can do the flow.
+
 ## 0.4.4 — 2026-12-28
 
 The project check no longer hangs on a process it left running (template 0.2.3). Evidence is in the PR.

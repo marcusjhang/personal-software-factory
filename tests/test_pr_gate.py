@@ -497,6 +497,24 @@ def test_all_output_of_a_check_is_read(repo):
     assert p.returncode == 0 and p.stdout.count("x") > 3000000 and "END" in p.stdout and "still running" not in p.stdout
 
 
+def test_a_check_that_reads_input_gets_none(repo):
+    config = repo.root / "scripts/pr-gate/config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "check": ["cat; echo read"]}))
+    repo.sh("git", "commit", "-qam", "x")
+    p = subprocess.Popen([sys.executable, "scripts/pr-gate/pr_gate.py", "run-check"], cwd=repo.root, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        assert p.wait(timeout=15) == 0 and b"read" in p.stdout.read()       # its own input is still open
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, 9)
+
+
+@pytest.mark.parametrize("command", ["gh pr cre\\\nate --fill", "g\\\nh pr create", "gh p\\\nr create", "gh \\\n  pr \\\n  create"])
+def test_the_hook_reads_a_command_the_way_the_shell_joins_it(repo, command):
+    assert repo.hook(command).returncode == 2
+
+
 def test_long_blank_bodies_are_judged_quickly():
     import time
     start = time.monotonic()

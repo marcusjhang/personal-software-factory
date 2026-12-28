@@ -10,12 +10,14 @@ You did not write this change. Assume it has a bug and try to find it.
 3. Follow the change with real inputs in your head, or better, run it: nothing, one, many, the exact limit, bad input,
    the same action twice, an edit or undo afterwards, a failure halfway, two at once, a user who is not allowed, old stored
    data. Prove a suspected bug by running it in a temporary copy when you can.
-4. Check that the tests would fail if the change were wrong.
+4. Check that the tests would fail if the change were wrong. A new or changed permission needs two: one for someone who
+   may, and one for someone who may not.
 
 **Important** (blocks the merge). Name the input or state that goes wrong. It is one of:
 1. **Breaks behaviour:** a user flow, state, permission or amount ends up wrong, or a test asserts the wrong thing.
 2. **Leaks data:** someone can read what is not theirs, or a secret or personal data lands in the repo or logs.
-3. **Blocks rollback:** a step that cannot be undone, or a destructive migration with no way back.
+3. **Blocks rollback:** a step that cannot be undone, an edit to a migration that already ran, or a destructive
+   migration with no way back.
 4. **Misses the request:** something it clearly asks for is absent or different.
 5. **Breaks a rule** in `AGENTS.md` or in this file.
 
