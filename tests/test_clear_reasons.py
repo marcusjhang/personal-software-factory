@@ -1,6 +1,8 @@
 """Six small stops that gave no reason, or the wrong one."""
 
+import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -220,25 +222,150 @@ def test_a_worktree_that_takes_too_long_leaves_nothing_half_done(busy, capsys, m
     assert git("log", "--format=%s", "-1", f"psf/{work_id}").strip() != "readme"
 
 
+def stopped_before_its_worktree(repo, capsys):  # noqa: F811
+    """An item in READY: git refused its worktree."""
+    (repo / ".git/refs/heads/psf").write_text("0" * 40)
+    assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
+    (repo / ".git/refs/heads/psf").unlink()
+    capsys.readouterr()
+    work_id = EventLog(repo / ".psf/factory.db").last().work_id
+    return work_id, repo / ".psf/worktrees" / work_id
+
+
+def to_handoff(repo, work_id):  # noqa: F811
+    for state in ("BUILD", "VERIFY", "REVIEW", "HANDOFF"):
+        EventLog(repo / ".psf/factory.db").append("StateChanged", {"from": "", "to": state, "reason": ""}, work_id=work_id)
+
+
+def state(repo, work_id):  # noqa: F811
+    return Workflow(EventLog(repo / ".psf/factory.db")).fold(work_id).state
+
+
 @pytest.mark.parametrize("command", ["resume", "handoff"])
 def test_a_folder_that_is_not_the_worktree_is_never_committed(busy, capsys, command):
-    """What a killed git can leave: files without .git, so that git there means the repo of the user."""
-    (busy / ".git/refs/heads/psf").write_text("0" * 40)
-    assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
-    (busy / ".git/refs/heads/psf").unlink()
-    work_id = EventLog(busy / ".psf/factory.db").work_ids()[0]
-    half = busy / ".psf/worktrees" / work_id
+    """What a killed git can leave: files without .git, so that git there means the repo of the user. The advice works."""
+    work_id, half = stopped_before_its_worktree(busy, capsys)
     half.mkdir(parents=True)
-    (half / "README.txt").write_text("v1")
+    (half / "README.txt").write_text("v2")
     if command == "handoff":
-        wf = Workflow(EventLog(busy / ".psf/factory.db"))
-        for state in ("BUILD", "VERIFY", "REVIEW", "HANDOFF"):
-            wf.log.append("StateChanged", {"from": "", "to": state, "reason": ""}, work_id=work_id)
-    capsys.readouterr()
-    assert main([command, work_id]) in (2, 3)
+        git("branch", f"psf/{work_id}")
+        to_handoff(busy, work_id)
+    before = state(busy, work_id)
+    assert main([command, work_id]) == 2
     err = capsys.readouterr().err
-    assert "is not a git worktree of its own" in err and str(half) in err
-    assert (half / "README.txt").exists()
+    assert "is not a git worktree of its own" in err and str(half) in err and state(busy, work_id) == before
+    assert (half / "README.txt").read_text() == "v2"
+    half.rename(busy.parent / f"moved-{command}")
+    if command == "handoff":
+        subprocess.run(shlex.split(err.split("make the worktree again with `")[1].split("`")[0]), check=True)
+        (half / "README.txt").write_text((busy.parent / f"moved-{command}/README.txt").read_text())
+    assert main([command, work_id]) == 0
+    if command == "handoff":
+        assert git("show", f"psf/{work_id}:README.txt") == "v2"
+
+
+@pytest.mark.parametrize("command", ["resume", "handoff"])
+def test_a_worktree_that_git_did_not_finish_is_not_used(busy, capsys, command):
+    """git marks it until every file is there. If that git still runs, it removes the folder when it is stopped."""
+    work_id, half = stopped_before_its_worktree(busy, capsys)
+    git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(half))
+    lock = busy / ".git/worktrees" / work_id / "locked"
+    lock.write_text("initializing")
+    (half / "README.txt").unlink()      # not written yet
+    if command == "handoff":
+        to_handoff(busy, work_id)
+    before = state(busy, work_id)
+    assert main([command, work_id]) == 2
+    err = capsys.readouterr().err
+    assert "git is still making the worktree" in err and state(busy, work_id) == before
+    assert git("log", "--format=%s", "-1", f"psf/{work_id}").strip() == "readme"
+    if command == "resume":
+        subprocess.run(shlex.split(err.split("remove it with `")[1].split("`")[0]), check=True)
+        assert main(["resume", work_id]) == 0
+        assert "README.txt" in git("ls-tree", "--name-only", f"psf/{work_id}")
+
+
+def test_a_lock_that_a_person_put_on_the_worktree_is_no_obstacle(busy, capsys):
+    work_id, path = stopped_before_its_worktree(busy, capsys)
+    git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(path))
+    git("worktree", "lock", "--reason", "on a stick", str(path))
+    assert main(["resume", work_id]) == 0
+
+
+def test_a_resume_while_the_git_of_a_closed_terminal_still_works(busy, capsys):
+    """The terminal closes in a slow checkout. git goes on, so an early resume waits for the person, and a later one works."""
+    (busy / ".gitattributes").write_text("slow*.txt filter=slow\n")
+    git("config", "filter.slow.smudge", "sleep 0.3; cat")
+    for n in range(8):
+        (busy / f"slow{n}.txt").write_text(str(n))
+    git("add", ".gitattributes", *[f"slow{n}.txt" for n in range(8)])
+    git("commit", "-qm", "slow")
+    work = subprocess.Popen([sys.executable, "-m", "psf.cli", "run", "x", "--no-ask", "--commit", "--runner", "mock"], start_new_session=True,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    marks = busy / ".git/worktrees"
+    for _ in range(200):
+        if list(marks.glob("*/locked")) and list((busy / ".psf/worktrees").glob("*/.git")):
+            break
+        time.sleep(0.05)
+    os.killpg(work.pid, signal.SIGHUP)
+    work.wait()
+    work_id = EventLog(busy / ".psf/factory.db").last().work_id
+    assert main(["resume", work_id]) == 2 and "git is still making the worktree" in capsys.readouterr().err
+    for _ in range(200):
+        if not list(marks.glob("*/locked")):
+            break
+        time.sleep(0.05)
+    assert main(["resume", work_id]) == 0
+    assert git("ls-tree", "--name-only", f"psf/{work_id}").count("slow") == 8
+    git("reset", "-q", "--soft", "HEAD~1")
+    git("rm", "-q", "-f", "--cached", ".gitattributes", *[f"slow{n}.txt" for n in range(8)])
+    for name in [".gitattributes", *[f"slow{n}.txt" for n in range(8)]]:
+        (busy / name).unlink()
+
+
+def test_a_git_that_is_killed_from_outside_leaves_nothing(busy, capsys):
+    hook = busy / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\nkill -9 $PPID\n")
+    hook.chmod(0o755)
+    assert main(["run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 2
+    work_id = EventLog(busy / ".psf/factory.db").last().work_id
+    assert not (busy / ".psf/worktrees" / work_id).exists() and work_id not in git("worktree", "list")
+
+
+@pytest.mark.parametrize("command", ["run", "resume", "handoff"])
+def test_git_variables_of_a_hook_or_an_alias_do_not_redirect_the_commit(busy, capsys, monkeypatch, command):
+    if command != "run":
+        work_id, path = stopped_before_its_worktree(busy, capsys)
+    if command == "handoff":
+        git("worktree", "add", "-q", "-b", f"psf/{work_id}", str(path))
+        (path / "new.txt").write_text("x")
+        to_handoff(busy, work_id)
+    with monkeypatch.context() as m:
+        m.setenv("GIT_DIR", str(busy / ".git"))
+        m.setenv("GIT_WORK_TREE", str(busy))
+        m.setenv("GIT_INDEX_FILE", str(busy / ".git/index"))
+        args = ["run", "x", "--no-ask", "--commit", "--runner", "mock"] if command == "run" else [command, work_id]
+        assert main(args) == 0
+    work_id = EventLog(busy / ".psf/factory.db").last().work_id
+    assert git("rev-list", "--count", f"main..psf/{work_id}").strip() == "1"
+
+
+def test_the_feedback_opt_out_holds_in_a_subfolder(git_repo, capsys, monkeypatch):  # noqa: F811
+    assert main(["feedback", "opt-out"]) == 0
+    (git_repo / "a/b").mkdir(parents=True)
+    monkeypatch.chdir(git_repo / "a/b")
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **k: pytest.fail("it called gh") if cmd[0] == "gh" else real(cmd, *a, **k))
+    capsys.readouterr()
+    assert main(["feedback", "export", "--github", "o/r"]) == 0 and "feedback is OFF" in capsys.readouterr().out
+
+
+def test_the_opt_out_of_a_repo_around_this_one_does_not_count(git_repo, capsys, monkeypatch):  # noqa: F811
+    assert main(["feedback", "opt-out"]) == 0
+    (git_repo / "inner/.git").mkdir(parents=True)
+    monkeypatch.chdir(git_repo / "inner")
+    capsys.readouterr()
+    assert main(["feedback", "status"]) == 0 and "mode=hint" in capsys.readouterr().out
 
 
 def test_a_locked_worktree_that_is_elsewhere_keeps_its_registration(git_repo, capsys):  # noqa: F811

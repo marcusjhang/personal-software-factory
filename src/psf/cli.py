@@ -25,9 +25,17 @@ DEFAULT_FACTORY = "factory"
 DEFAULT_LEDGER = ".psf/factory.db"
 
 def _feedback_cfg(args) -> tuple[str | None, str]:
-    if Path(args.factory) == Path(DEFAULT_FACTORY) and not factory_file(args.factory).exists():
-        return None, "hint"
-    factory = load_factory(args.factory)        # a broken file is an error: it may hold an opt-out
+    path = Path(args.factory)
+    if path == Path(DEFAULT_FACTORY) and not factory_file(path).exists():
+        here = Path.cwd()       # in a subfolder the file of the repo counts: it may hold an opt-out
+        while not (here / ".git").exists() and here != here.parent:
+            here = here.parent
+            if factory_file(here / DEFAULT_FACTORY).is_file():
+                path = here / DEFAULT_FACTORY
+                break
+        else:
+            return None, "hint"
+    factory = load_factory(path)        # a broken file is an error for the same reason
     fb = getattr(factory, "feedback", {}) or {}
     mode = fb.get("mode") or ("auto" if fb.get("publish") else "hint")
     return fb.get("upstream"), mode
@@ -424,7 +432,18 @@ def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
     return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, git_flag, *map(shlex.quote, agent)])
 
 
+def _forget_git_variables() -> None:
+    """git sets these for a hook, and in a linked worktree for an alias. They would point the git of an item's worktree at
+    the repo of the user. (`psf review` in a hook needs them.)"""
+    import os
+
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(name, None)
+
+
 def cmd_run(args) -> int:
+    _forget_git_variables()
     factory, log, wf = _load(args)
     git_flag = "--commit" if getattr(args, "commit", False) else "--git" if args.git else ""
     problem = _git_head_error() if git_flag else ""
@@ -565,8 +584,9 @@ def cmd_cancel(args) -> int:
 def cmd_handoff(args) -> int:
     """Retry the handoff commit for an item blocked by handoff:commit_failed (or left in HANDOFF)."""
     from .foreman import commit_handoff
-    from .workspace import Workspace
+    from .workspace import Workspace, worktree_problem
 
+    _forget_git_variables()
     _, log, wf = _load(args)
     w = wf.fold(args.work_id)
     if not (w.state == "HANDOFF" or (w.state == "BLOCKED" and w.blocked_from == "HANDOFF")):
@@ -576,6 +596,10 @@ def cmd_handoff(args) -> int:
     path = repo / ".psf" / "worktrees" / w.id
     if not path.exists():
         print(f"no worktree at {path}", file=sys.stderr)
+        return 2
+    problem = worktree_problem(path, repo, f"psf/{w.id}")
+    if problem:
+        print(f"{w.id}: {problem}", file=sys.stderr)
         return 2
     if w.state == "BLOCKED":
         w = wf.transition(w, "HANDOFF", actor="owner", reason="retry handoff commit")
@@ -598,6 +622,7 @@ def cmd_resume(args) -> int:
     from .durability import Durability, Fenced
     from .foreman import resumable
 
+    _forget_git_variables()
     factory, log, wf = _load(args)
     mock = args.runner == "mock"
     if bool(args.harness) + bool(args.command) + mock > 1:

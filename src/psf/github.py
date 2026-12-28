@@ -88,11 +88,12 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
     Returns ``(pr_url, error)``. This is the only function in PSF that performs
     an external write, and it is only called when the operator opts in.
     """
-    from .workspace import _not_own, own_worktree, staged_secrets
+    from .workspace import staged_secrets, worktree_problem
 
     ws = str(workspace)
-    if not own_worktree(Path(ws)):
-        return None, _not_own(Path(ws))
+    problem = worktree_problem(Path(ws), Path(ws).parents[2])       # <repo>/.psf/worktrees/<id>
+    if problem:
+        return None, problem
     rc, _, err = _run(["git", "add", "-A"], cwd=ws)
     if rc != 0:
         return None, f"git add failed: {err}"
