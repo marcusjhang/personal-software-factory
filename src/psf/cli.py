@@ -1149,7 +1149,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("work_id")
     s.set_defaults(func=cmd_handoff)
 
-    s = sub.add_parser("resume", help="resume an interrupted item (READY/BUILD/VERIFY/REVIEW) keeping its approved spec")
+    s = sub.add_parser("resume", help="resume an interrupted item, with its approved spec if it had one")
     s.add_argument("work_id")
     s.add_argument("--git", action="store_true", help="use the item's git worktree (auto when it exists)")
     s.add_argument("--commit", action="store_true", help="commit the handoff in its worktree (implies --git)")

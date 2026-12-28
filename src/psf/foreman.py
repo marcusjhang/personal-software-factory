@@ -76,7 +76,7 @@ class Foreman:
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
         self._log_agent(work.id)
-        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approve": approve}, actor="foreman", work_id=work.id)
+        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approve": approve, "mode": self.factory.mode}, actor="foreman", work_id=work.id)
         self._acquire(work.id)
         try:
             return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
@@ -189,6 +189,8 @@ class Foreman:
             raise GateError(f"{work_id} is {work.state}, not resumable ({hint})")
         if work.state in EARLY:
             options = work.options or {}
+            # The spec is not approved yet: who approves it was decided at the run, not by what the factory file says now.
+            self.factory.mode = "yolo" if options.get("mode") == "yolo" else "hitl"
             self._acquire(work_id, take_dead=True)
             try:
                 self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],

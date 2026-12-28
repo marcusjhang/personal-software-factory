@@ -7,13 +7,15 @@ import pytest
 import yaml
 
 from psf.cli import main
+from psf.durability import Fenced
 from psf.events import EventLog
 from psf.foreman import Foreman
-from psf.state import Workflow
+from psf.state import GateError, Workflow
 from test_agent_failure import repo, run  # noqa: F401
 from test_psf import make_factory
 
 BAD = ["triage", "spec"]
+CHANGE = """import os; open(os.path.join(task["workspace"], "new.txt"), "w").write("x"); print(json.dumps({"ok": True, "output": {"artifact_digest": "sha256:x"}})); sys.exit()"""
 
 
 @pytest.fixture
@@ -63,6 +65,71 @@ def test_a_resume_does_not_skip_the_approval_the_run_asked_for(git_repo, capsys,
     _, item, _, _ = run(git_repo, capsys, bad, times=1, args=["--no-approve"])
     code, _, item = go_on(item, git_repo, capsys)
     assert (code, item["state"]) == (3, "SPEC_REVIEW") and not item["approval_digest"]
+
+
+@pytest.mark.parametrize("bad", BAD)
+@pytest.mark.parametrize("file, flag, ends", [("yolo", "hitl", "SPEC_REVIEW"), ("hitl", "yolo", "DONE")])
+def test_the_mode_of_the_run_decides_who_approves_not_the_file(git_repo, capsys, bad, file, flag, ends):
+    assert main(["mode", file]) == 0
+    _, item, _, _ = run(git_repo, capsys, bad, times=1, args=["--no-approve", "--mode", flag])
+    _, _, item = go_on(item, git_repo, capsys)
+    assert item["state"] == ends
+
+
+def test_git_of_the_run_still_holds_without_commit(git_repo, capsys):
+    _, item, _, _ = run(git_repo, capsys, "spec", times=1, args=["--git"])
+    assert go_on(item, git_repo, capsys)[0] == 0
+    assert (git_repo / ".psf" / "worktrees" / item["id"]).is_dir()
+
+
+def early(tmp_path, monkeypatch, runner=None):
+    """An item in SPEC whose worker holds the lease, and a foreman that wants to go on with it."""
+    from psf.durability import Durability
+
+    d = Durability(tmp_path / "d.db")
+    f = Foreman(make_factory(tmp_path), Workflow(EventLog(tmp_path / "l.db")), durability=d, runner=runner)
+    work = f.wf.transition(f.wf.create("g"), "TRIAGE")
+    f.wf.log.append("RunOptions", {"git": False, "commit": False, "approve": True, "mode": "hitl"}, work_id=work.id)
+    return f, d, work
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_an_early_resume_takes_over_only_from_a_dead_worker(tmp_path, monkeypatch, alive):
+    f, d, work = early(tmp_path, monkeypatch)
+    assert d.claim(work.id, "someone", ttl=999)
+    monkeypatch.setattr("psf.foreman.owner_alive", lambda owner: alive)
+    if alive:
+        with pytest.raises(GateError, match="already leased"):
+            f.resume(work.id)
+    else:
+        assert f.resume(work.id).work.state in ("DONE", "HANDOFF")
+
+
+@pytest.mark.parametrize("role, state", [("triage", "TRIAGE"), ("spec", "SPEC")])
+def test_a_worker_that_lost_its_lease_writes_nothing_after_its_agent(tmp_path, monkeypatch, role, state):
+    from psf.agents import MockRunner
+
+    class Slow(MockRunner):
+        def run(self, task):
+            if task.role == role:
+                monkeypatch.setattr("psf.durability.owner_alive", lambda owner: False)
+                d.expire(work.id, *f._lease)
+                assert d.claim(work.id, "newer", ttl=999)
+            return super().run(task)
+
+    f, d, work = early(tmp_path, monkeypatch, Slow())
+    with pytest.raises(Fenced):
+        f.resume(work.id)
+    assert f.wf.fold(work.id).state == state
+
+
+def test_a_refused_handoff_commit_names_the_cause_before_the_path(git_repo, capsys):
+    hook = git_repo / ".git/hooks/pre-commit"
+    hook.write_text("#!/bin/sh\necho the hook says no >&2\nexit 1\n")
+    hook.chmod(0o755)
+    _, item, _, _ = run(git_repo, capsys, "implement", times=1, how=CHANGE, args=["--commit"])
+    why = item["blocked_reason"]
+    assert item["state"] == "BLOCKED" and 0 < why.index("the hook says no") < why.index("worktree kept at")
 
 
 def test_an_early_stop_from_an_older_psf_is_not_guessed(git_repo, capsys, monkeypatch):
@@ -133,4 +200,5 @@ def test_the_time_limit_also_holds_between_failed_verifications(tmp_path, monkey
     factory.limits.update(max_minutes=1, max_attempts=5)
     runner = Slow()
     result = Foreman(factory, Workflow(EventLog(tmp_path / "l.db")), runner=runner).run("g")
-    assert runner.builds == 1 and result.work.state == "BLOCKED" and "max_minutes" in result.work.why_blocked()
+    assert runner.builds == 1 and result.work.state == "BLOCKED"
+    assert "max_minutes" in result.work.why_blocked() and result.work.why_blocked().endswith("; wrong")

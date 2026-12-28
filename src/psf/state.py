@@ -75,7 +75,7 @@ class WorkItem:
         if reason == "review":
             return f"no attempts left; the review asked for changes: {(self.review or {}).get('notes') or 'no notes'}"
         if reason == "budget:max_minutes":
-            return "the run took longer than max_minutes; raise it in factory/factory.yml to go on"
+            return "; ".join(["the run took longer than max_minutes; raise it in factory/factory.yml to go on", *found])
         if reason.startswith("supervisor:"):
             return "; ".join(["the supervisor stopped the run: " + reason.removeprefix("supervisor:").strip(), *found])
         if reason.startswith("handoff:commit_failed:"):
