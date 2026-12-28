@@ -1,5 +1,6 @@
 """The PR gate: a PR with a part missing must fail, and only results for the exact head count."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -468,6 +469,32 @@ def test_run_check_refuses_a_config_older_than_sdlc_yml(repo):
     repo.sh("git", "commit", "-qam", "edit")
     p = repo.gate("run-check")
     assert p.returncode == g.CANNOT_JUDGE and "psf template install" in p.stderr
+
+
+@pytest.mark.parametrize("left, code", [("sleep 30 &", 0), ("(while :; do echo tick; sleep 0.1; done) &", 0), ("sleep 30 & false", 1)],
+                         ids=["silent", "chatty", "failed"])
+def test_a_process_the_check_leaves_running_does_not_hold_the_result(repo, left, code):
+    config = repo.root / "scripts/pr-gate/config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "check": [f"echo checked; {left}"]}))
+    repo.sh("git", "commit", "-qam", "x")
+    start = time.monotonic()
+    p = subprocess.Popen([sys.executable, "scripts/pr-gate/pr_gate.py", "run-check"], cwd=repo.root, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        out = p.communicate(timeout=20)[0].decode()
+        assert p.returncode == code and time.monotonic() - start < 15
+        assert "checked" in out and "still running" in out
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, 9)         # only this test's own processes
+
+
+def test_all_output_of_a_check_is_read(repo):
+    config = repo.root / "scripts/pr-gate/config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "check": [f"{sys.executable} -c \"print('x' * 3000000 + 'END')\""]}))
+    repo.sh("git", "commit", "-qam", "x")
+    p = repo.gate("run-check")
+    assert p.returncode == 0 and p.stdout.count("x") > 3000000 and "END" in p.stdout and "still running" not in p.stdout
 
 
 def test_long_blank_bodies_are_judged_quickly():
