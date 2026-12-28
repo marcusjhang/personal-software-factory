@@ -2,6 +2,13 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.2 — 2026-12-28
+
+One gap in the PR hook closed (template 0.2.2). Evidence is in the PR.
+
+### Fixed
+- The PR hook also stops `gh -Rowner/repo pr create`, `gh pr -R owner/repo create`, a repo in quotes such as `"$OWNER"/repo`, and a command split over lines with `\`.
+
 ## 0.4.1 — 2026-12-28
 
 Small fixes found while the factory was tested (template 0.2.1). Evidence is in the PR.

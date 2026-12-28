@@ -635,8 +635,35 @@ def uses_gate(cwd: Path) -> bool:
     return run(*common, cwd=cwd) == run(*common, cwd=Path(__file__).parent)
 
 
+SHELL_WORD = re.compile(r"""((?:"[^"]*"|'[^']*'|[^\s"'])+)\s+""")          # quotes may be anywhere in a word
+
+
 def is_pr_create(command: str) -> bool:
-    return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", command) is not None
+    """`gh pr create`, with options before or after `pr`. Reads word by word and visits each place once, so it stays fast."""
+    text = command.replace("\\\n", " ")
+    todo, seen = [(m.end(), False) for m in re.finditer(r"\bgh\s+", text)], set()
+    while todo:
+        at, after_pr = place = todo.pop()
+        if place in seen:
+            continue
+        seen.add(place)
+        if after_pr and re.compile(r"""["']?(?:create|new)\b""").match(text, at):
+            return True
+        found = SHELL_WORD.match(text, at)
+        if not found:
+            continue
+        word = found[1].strip("\"'")
+        if word == "pr" and not after_pr:
+            todo.append((found.end(), True))
+        elif word.startswith("-"):
+            value = SHELL_WORD.match(text, found.end())
+            takes_value = word in ("-R", "--repo")
+            if not takes_value:                                 # an unknown option: the next word may be its value or not
+                todo.append((found.end(), after_pr))
+            if value and (takes_value or value[1].strip("\"'")[:1] != "-"):
+                todo.append((value.end(), after_pr))
+    # Words with escaped quotes defeat the reader above; this plain pattern takes any text as a word.
+    return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", text) is not None
 
 
 def first_cd(command: str) -> str:
