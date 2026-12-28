@@ -2,6 +2,17 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.13 — 2026-12-28
+
+### Fixed
+- A triage agent that crashes ends the run BLOCKED with the reason. Before, the run ended REJECTED without one, and could not go on.
+- A run that stopped at triage or at the spec can go on: `psf unblock`, then `psf resume`. That resume keeps the `--mode`, `--git`, `--commit` and `--no-approve` of the run.
+  Before, `psf resume` refused it. `psf audit` also lists a run that was killed there. A run that an older psf stopped there must be started again.
+- A goal that triage rejects shows what the triage agent said.
+- `limits.max_minutes` is also checked between failed verifications, before the next build. Before, it was only checked at the start and after a review.
+- In the reason of a BLOCKED item, the build crash that ended the run comes before older crashes; a finding that starts with "supervisor:" is shown; a check that
+  fails without output shows its exit code; the cause of a refused handoff commit comes before the path of the worktree.
+
 ## 0.4.12 — 2026-12-28
 
 ### Added

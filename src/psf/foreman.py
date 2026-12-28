@@ -25,6 +25,12 @@ from .workspace import Workspace
 LEASE_TTL_SECONDS = 3600
 # States an interrupted run can be resumed from (the approved spec is kept).
 RESUMABLE = frozenset({"READY", "BUILD", "VERIFY", "REVIEW"})
+# Before the build there is no worktree to read the run's options from, so these also need them in the ledger.
+EARLY = frozenset({"TRIAGE", "SPEC"})
+
+
+def resumable(work: WorkItem) -> bool:
+    return work.state in RESUMABLE or (work.state in EARLY and work.options is not None)
 
 
 @dataclass
@@ -35,9 +41,13 @@ class RunResult:
     findings: list[str] | None = None
 
 
+def last_words(text) -> str:
+    said = " ".join(str(text or "no reason given").split())
+    return said if len(said) <= 300 else "..." + said[-300:]        # an error names its cause last
+
+
 def agent_failure(role: str, result: AgentResult) -> str:
-    said = " ".join(str(result.summary or "no reason given").split())
-    return f"the {role} agent failed: {said if len(said) <= 300 else '...' + said[-300:]}"        # an error names its cause last
+    return f"the {role} agent failed: {last_words(result.summary)}"
 
 
 def review_request(work: WorkItem) -> list[str]:
@@ -66,12 +76,23 @@ class Foreman:
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
         self._log_agent(work.id)
+        approver = self._spec_approver(approve)
+        self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approver": approver}, actor="foreman", work_id=work.id)
         self._acquire(work.id)
         try:
-            return self._run(work, goal, approve=approve, repo=repo, use_git=use_git, finish=finish,
+            return self._run(work, goal, approver=approver, repo=repo, use_git=use_git, finish=finish,
                              commit=commit)
         finally:
             self._release(work.id)
+
+    def _spec_approver(self, approve: bool) -> str:
+        """Who approves the spec of this run; "" is nobody yet, so it waits for the owner. In YOLO mode the policy
+        does; in HITL it needs the owner (or the flag). Decided once, at the start: a resume must not decide again."""
+        if self.factory.autonomous:
+            return "policy:auto:yolo"
+        if not self.factory.spec_approval:
+            return "policy:auto"
+        return "owner" if approve else ""
 
     # -- lease ----------------------------------------------------------------
 
@@ -120,18 +141,26 @@ class Foreman:
         except Exception:  # noqa: BLE001 - optional; factories may omit roles
             return ""
 
-    def _run(self, work: WorkItem, goal: str, *, approve: bool, repo, use_git: bool,
+    def _run(self, work: WorkItem, goal: str, *, approver: str, repo, use_git: bool,
              finish: bool, commit: bool = False) -> RunResult:
-        work = self.wf.transition(work, "TRIAGE", actor="foreman")
+        if work.state == "INTAKE":
+            work = self.wf.transition(work, "TRIAGE", actor="foreman")
+        if work.state == "TRIAGE":
+            triage = self.runner.run(AgentTask("triage", goal,
+                                               context={"prompt": self._role_prompt("triage")}))
+            self._hold(work.id)
+            if not triage.ok:
+                reason = agent_failure("triage", triage)
+                work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=reason)
+                return RunResult(work, findings=[reason])
+            if triage.output.get("decision") == "reject":
+                reason = f"the triage agent rejected the goal: {last_words(triage.output.get('reason') or triage.summary)}"
+                work = self.wf.transition(work, "REJECTED", actor="foreman", reason=reason)
+                return RunResult(work, findings=[reason])
+            work = self.wf.transition(work, "SPEC", actor="foreman")
 
-        triage = self.runner.run(AgentTask("triage", goal,
-                                           context={"prompt": self._role_prompt("triage")}))
-        if not triage.ok or triage.output.get("decision") == "reject":
-            work = self.wf.transition(work, "REJECTED", actor="foreman", reason="triage rejected")
-            return RunResult(work)
-
-        work = self.wf.transition(work, "SPEC", actor="foreman")
         spec_res = self.runner.run(AgentTask("spec", goal, context={"prompt": self._role_prompt("spec")}))
+        self._hold(work.id)
         if not spec_res.ok:
             reason = agent_failure("spec", spec_res)
             work = self.wf.transition(work, "BLOCKED", actor="foreman", reason=reason)
@@ -139,13 +168,9 @@ class Foreman:
         spec = spec_res.output or {"title": goal}
         work = self.wf.record_spec(work, spec, actor="spec")
 
-        # Gate: READY requires an approval bound to the spec digest. In YOLO mode
-        # the policy auto-approves; in HITL it needs the owner (or the flag).
-        autonomous = self.factory.autonomous
-        if self.factory.spec_approval and not autonomous and not approve:
+        # Gate: READY requires an approval bound to the spec digest.
+        if not approver:
             return RunResult(work)  # durable wait in SPEC_REVIEW
-        approver = "policy:auto:yolo" if autonomous else (
-            "owner" if self.factory.spec_approval else "policy:auto")
         work = self.wf.approve_spec(work, approver=approver)
 
         seed = repo if (repo is not None and not use_git and self.factory.verify_commands) else None
@@ -159,15 +184,27 @@ class Foreman:
 
     def resume(self, work_id: str, *, repo: str | Path | None = None, use_git: bool = False,
                finish: bool = True, commit: bool = False) -> RunResult:
-        """Continue an interrupted item from where it stopped (READY, BUILD, VERIFY or
-        REVIEW), keeping its approved spec. The lease is re-acquired at a higher
+        """Continue an interrupted item from where it stopped. From READY, BUILD, VERIFY or REVIEW it
+        keeps its approved spec; from TRIAGE or SPEC it goes on with the options of the run. The lease is re-acquired at a higher
         epoch (taking over only from a dead owner), so a stale worker is fenced."""
         work = self.wf.fold(work_id)
-        if work.state not in RESUMABLE:
+        if not resumable(work):
             hint = {"HANDOFF": "use `psf handoff`",
                     "BLOCKED": "use `psf unblock` first",
                     "SPEC_REVIEW": "approve the spec or start a new run"}.get(work.state, "start a new run")
             raise GateError(f"{work_id} is {work.state}, not resumable ({hint})")
+        if work.state in EARLY:
+            options = work.options or {}
+            self._acquire(work_id, take_dead=True)
+            try:
+                self.wf.log.append("WorkResumed", {"from_state": work.state, "epoch": (self._lease or (None, None))[1],
+                                                   "workspace_kept": False}, actor="foreman", work_id=work_id)
+                self._log_agent(work_id)
+                commit = commit or bool(options.get("commit"))
+                return self._run(work, work.goal, approver=str(options.get("approver") or ""), repo=repo,
+                                 use_git=use_git or commit or bool(options.get("git")), finish=finish, commit=commit)
+            finally:
+                self._release(work_id)
         if not (work.spec_digest and work.approval_digest == work.spec_digest):
             raise GateError(f"{work_id}: no approval bound to the current spec; not resuming")
         self._acquire(work_id, take_dead=True)
@@ -211,6 +248,10 @@ class Foreman:
         approved or the retry budget is exhausted (BLOCKED)."""
         started = time.monotonic() - elapsed  # a resumed item keeps its earlier time
         budget = self.factory.max_minutes
+
+        def late() -> bool:
+            return bool(budget) and (time.monotonic() - started) > budget * 60
+
         findings = list(findings or [])
         diff = ""
         try:
@@ -218,13 +259,13 @@ class Foreman:
             if cmds and work.state == "BUILD" and any(verifygate.command_is_vacuous(ws.path, c) for c in cmds):
                 findings.append("advisory: verify_command passes on the pristine baseline — it may not verify this change (R1)")
             while True:
-                if budget and (time.monotonic() - started) > budget * 60:
+                if late():
                     findings.append(f"advisory: wall-clock budget {budget:g} min exceeded")
                     self._hold(work.id)
                     work = self.wf.transition(work, "BLOCKED", actor="foreman",
                                               reason="budget:max_minutes")
                     break
-                while work.state in ("BUILD", "VERIFY"):
+                while work.state in ("BUILD", "VERIFY") and not late():
                     if work.state == "BUILD":
                         build = self.runner.run(AgentTask(
                             "implement", goal, workspace=ws.path, attempt=work.attempts,
@@ -270,7 +311,7 @@ class Foreman:
                         ok_cmd = rc == 0
                         passed = passed and ok_cmd
                         if not ok_cmd:
-                            findings.append(f"verify_command failed ({cmd}): {out[-300:]}")
+                            findings.append(f"verify_command failed ({cmd}): {out[-300:] or f'exit code {rc}, no output'}")
                     # Gate reachability: integration changes need a connecting check (R3).
                     diff_now = ws.diff()
                     findings += ["advisory: " + w for w in verifygate.verify_reachability(
@@ -282,6 +323,8 @@ class Foreman:
                         work, findings = self._supervise(work, goal, ws, findings)
                     if work.state != "BUILD":
                         break  # REVIEW (verified) or BLOCKED (budget/supervisor)
+                if work.state in ("BUILD", "VERIFY"):
+                    continue  # out of time: blocked at the top
                 if work.state != "REVIEW":
                     break
                 review = self.runner.run(AgentTask("review", goal, workspace=ws.path,
@@ -383,11 +426,11 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
                                            "dirty_after": ws.dirty()},
                       actor="foreman", work_id=work.id)
         return work
-    msg = f"handoff commit failed; worktree kept at {ws.path}: {detail}"
+    msg = f"handoff commit failed: {detail} (worktree kept at {ws.path})"
     if findings is not None:
         findings.append(msg)
     return wf.transition(work, "BLOCKED", actor="foreman",
-                         reason=f"handoff:commit_failed: worktree kept at {ws.path}: {detail}"[:8000])
+                         reason=f"handoff:commit_failed: {detail[:7000]} (worktree kept at {ws.path})")
 
 
 def active_seconds(log, work_id: str) -> float:

@@ -368,6 +368,8 @@ def _printable(text: str) -> str:
 def _print_blocked(result) -> None:
     if result.work.state == "BLOCKED":
         print(f"  BLOCKED: {_printable(result.work.why_blocked())}", file=sys.stderr)
+    elif result.work.state == "REJECTED" and result.findings:
+        print(f"  REJECTED: {_printable(result.findings[-1])}", file=sys.stderr)
 
 
 def _use_harness(factory, args) -> None:
@@ -526,10 +528,10 @@ def cmd_handoff(args) -> int:
 
 
 def cmd_resume(args) -> int:
-    """Resume an interrupted item (READY/BUILD/VERIFY/REVIEW) with its approved spec."""
+    """Resume an interrupted item, with its approved spec when it has one."""
     from .agents import agent_name, agent_record
     from .durability import Durability, Fenced
-    from .foreman import RESUMABLE
+    from .foreman import resumable
 
     factory, log, wf = _load(args)
     mock = args.runner == "mock"
@@ -557,11 +559,12 @@ def cmd_resume(args) -> int:
         factory.runner = "mock"
     elif used.get("runner") == "mock" and factory.runner_options.get("command"):
         pass        # --runner subprocess: from the mock to the command in the factory file
-    elif log.for_work(args.work_id) and used != agent_record(factory) and wf.fold(args.work_id).state in RESUMABLE:
+    elif log.for_work(args.work_id) and used != agent_record(factory) and resumable(wf.fold(args.work_id)):
         print(f"{args.work_id}: psf cannot tell which agent this run used. Resume again with the options of the run: `--harness "
               "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
               "Add `--commit` if the run had it.", file=sys.stderr)
         return 2
+    had_spec = bool(log.for_work(args.work_id)) and bool(wf.fold(args.work_id).approval_digest)
     repo = _worktree_repo(args.work_id)
     commit = bool(getattr(args, "commit", False))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
@@ -581,7 +584,7 @@ def cmd_resume(args) -> int:
     ok, msg = log.verify_chain()
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
-    print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest} (approved spec kept)")
+    print(f"  attempts {w.attempts}/{w.max_attempts}  spec {w.spec_digest}" + (" (approved spec kept)" if had_spec else ""))
     permissions = agent_record(factory).get("permissions")
     print(f"  agent: {agent_name(factory)}" + (f" (permissions {permissions})" if permissions else ""))
     _print_blocked(result)
@@ -1146,7 +1149,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("work_id")
     s.set_defaults(func=cmd_handoff)
 
-    s = sub.add_parser("resume", help="resume an interrupted item (READY/BUILD/VERIFY/REVIEW) keeping its approved spec")
+    s = sub.add_parser("resume", help="resume an interrupted item, with its approved spec if it had one")
     s.add_argument("work_id")
     s.add_argument("--git", action="store_true", help="use the item's git worktree (auto when it exists)")
     s.add_argument("--commit", action="store_true", help="commit the handoff in its worktree (implies --git)")

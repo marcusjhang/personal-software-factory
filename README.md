@@ -120,8 +120,8 @@ psf run --git --harness claude "your goal here"
 # A failed commit blocks the item and keeps the worktree; fix, then `psf handoff <id>`.
 psf run --commit --harness claude "your goal here"
 
-# A run that died (closed terminal, crash, reboot) mid BUILD/VERIFY/REVIEW:
-# `psf audit` lists it under state.orphaned; resume it with the approved spec kept
+# A run that died (closed terminal, crash, reboot):
+# `psf audit` lists it under state.orphaned; resume it with the approved spec, if it had one,
 # and the same agent (another one: add --harness; your own --command must be given again).
 psf resume <id> --commit
 
