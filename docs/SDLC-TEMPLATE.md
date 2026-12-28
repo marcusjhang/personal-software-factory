@@ -82,6 +82,9 @@ unfinished PR shows a red status by itself; on private repos that costs about on
 
 A receipt posted later does not start the workflow. `publish` and `gate --status` update the status instead.
 
+If the pull requests go to a remote that is not called `origin`, set `remote: <name>`. The steps in `docs/SDLC.md` then use it and
+tell you to pass `--repo <owner/name>`, and the hook compares a docs change with that remote's default branch.
+
 To require a CI check instead of a local check result, set `ci_checks: [<check name>]`.
 
 ## What it does and does not prove

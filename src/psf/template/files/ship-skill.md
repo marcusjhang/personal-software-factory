@@ -44,5 +44,5 @@ halfway, someone who is not allowed. This list becomes your tests and the Blast 
 
 ## 5. Open the PR
 Fill in the template (`.github/PULL_REQUEST_TEMPLATE.md`; for tiny `.github/PULL_REQUEST_TEMPLATE/tiny.md`, keep its
-`Size: tiny` line, run `gh label create size:tiny --force` once, and pass `--label size:tiny`). Say what you did not test. Then `gh pr create`,
-`python3 scripts/pr-gate/pr_gate.py publish --pr <n>`, and report the link and the status.
+`Size: tiny` line, run `gh label create size:tiny --force` once, and pass `--label size:tiny`). Say what you did not test. Then `gh pr create@@REPO@@`,
+`python3 scripts/pr-gate/pr_gate.py publish@@REPO@@ --pr <n>`, and report the link and the status.

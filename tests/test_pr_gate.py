@@ -378,13 +378,14 @@ def test_hook_only_stops_pr_creation(repo):
                     'gh -R "$OWNER"/repo pr create', 'gh --repo "$OWNER"/repo pr new', "gh -R 'o'/r pr create",
                     'gh "pr" create', "gh pr -t 'my title' create", 'url="$(gh -Ro/r pr create --fill)"', "bash -c 'gh pr -Ro/r create'",
                     "gh -t it\\'s pr create -b x", 'gh --repo="$(tr -d \\"<repo.txt)" pr create', 'gh -R o/r -t say\\"hi pr create',
-                    "gh -t -R pr create", "bash -c 'gh -R '\\''o/r'\\'' pr create'"):
+                    "gh -t -R pr create", "bash -c 'gh -R '\\''o/r'\\'' pr create'",
+                    '"gh" pr create', "'gh' pr create --fill", '"gh" -R o/r pr new', '"/opt/my tools/gh" pr create', "'gh' -t it\\'s pr create"):
         assert repo.hook(command).returncode == 2, command
     assert repo.hook(f"cd {repo.root} && gh pr create", cwd=repo.tmp).returncode == 2
     assert repo.gate("hook", stdin="not json").returncode == 0
 
 
-@pytest.mark.parametrize("words", ['"-a" ', "-a b ", "-R 'a' ", '-R "a ', "pr -a ", "gh -a pr -a ", "gh -a "])
+@pytest.mark.parametrize("words", ['"-a" ', "-a b ", "-R 'a' ", '-R "a ', "pr -a ", "gh -a pr -a ", "gh -a ", '"gh" -a '])
 def test_the_hook_reads_a_long_command_quickly(words):
     start = time.monotonic()
     g.is_pr_create("gh " + words * 2000 + "x")
@@ -713,15 +714,91 @@ def test_code_renamed_to_a_doc_is_not_a_docs_pr(repo):
     assert "behind `main`" in repo.gate("gate", "--pr", "7", "--repo", "o/r").stdout
 
 
-def test_a_base_that_moves_while_judging_stops_the_gate(repo):
-    repo.record_all()
-    repo.gh()
-    assert publish(repo).returncode == 0
-    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"            # the base moves while the comments are read
+def base_moves_while_the_comments_are_read():
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"
     script.write_text(script.read_text().replace('if "/comments" in path: ', """if "/comments" in path:
     new = subprocess.run(["git", "commit-tree", "main^{tree}", "-p", "main", "-m", "x"], capture_output=True, text=True).stdout.strip()
     subprocess.run(["git", "update-ref", "refs/heads/main", new], check=True)
     """))
+
+
+def test_a_base_that_moves_while_judging_stops_the_gate(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    base_moves_while_the_comments_are_read()
     p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
     assert p.returncode == g.CANNOT_JUDGE and "moved while judging" in p.stderr
     assert repo.gh()["statuses"][-1][1] == "state=error"
+
+
+def test_a_docs_pr_does_not_stop_when_the_base_moves_while_judging(repo):
+    move(repo)
+    repo.gh(files=["README.md"])
+    base_moves_while_the_comments_are_read()
+    p = repo.gate("gate", "--pr", "7", "--repo", "o/r", "--status")
+    assert p.returncode == 1 and "moved while judging" not in p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=failure"                  # judged: the receipts are missing
+
+
+def fail_when(word):
+    script = Path(os.environ["PATH"].split(os.pathsep)[0]) / "gh"
+    lines = script.read_text().split("\n", 1)
+    script.write_text(f"{lines[0]}\nimport sys\nif ' '.join(sys.argv[1:]).startswith({word!r}): sys.exit('HTTP 502')\n{lines[1]}")
+
+
+def test_publish_that_cannot_post_a_result_does_not_leave_the_old_green(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    p = repo.gate("record", "code-review", "--verdict", "FAIL", "--important", "1", "--reviewer", "a", "--builder", "b",
+                  "--provider", "c", "--evidence", str(repo.root / "app.py"))
+    assert p.returncode == 1
+    fail_when("pr comment")
+    p = publish(repo)
+    assert p.returncode == g.CANNOT_JUDGE and repo.gh()["statuses"][-1][1] == "state=error"
+
+
+def test_publish_with_an_unreadable_record_does_not_leave_the_old_green(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    Path(repo.sh("git", "rev-parse", "--absolute-git-dir"), "pr-gate", repo.sh("git", "rev-parse", "HEAD"), "check.json").write_text("{")
+    assert publish(repo).returncode == g.CANNOT_JUDGE
+    assert repo.gh()["statuses"][-1][1] == "state=error"
+
+
+def test_publish_from_another_commit_leaves_the_status_alone(repo):
+    repo.record_all()
+    repo.gh()
+    assert publish(repo).returncode == 0
+    repo.sh("git", "commit", "-q", "--allow-empty", "-m", "not pushed")
+    p = publish(repo)
+    assert p.returncode == g.CANNOT_JUDGE and "this checkout is" in p.stderr
+    assert repo.gh()["statuses"][-1][1] == "state=success"
+
+
+def test_the_hook_compares_a_docs_change_with_the_configured_remote(repo):
+    """Two remotes: `origin` is another project, the PR goes to `deploy`."""
+    from psf.sdlc import install
+
+    repo.sh("git", "switch", "-q", "main")
+    adapter = repo.root / "sdlc.yml"
+    adapter.write_text(adapter.read_text() + "remote: deploy\n")
+    assert not install(repo.root).problems
+    repo.sh("git", "commit", "-qam", "remote")
+    repo.sh("git", "update-ref", "refs/remotes/origin/main", repo.sh("git", "rev-parse", "main~1"))
+    repo.sh("git", "switch", "-qc", "docs-change")
+    (repo.root / "README.md").write_text("hi\n")
+    repo.sh("git", "add", "-A")
+    repo.sh("git", "commit", "-qm", "docs")
+    assert "verify: not recorded" in repo.hook("gh pr create --label size:tiny").stderr      # `deploy` was never fetched: ask for more
+    repo.sh("git", "update-ref", "refs/remotes/deploy/main", repo.sh("git", "rev-parse", "main"))
+    p = repo.hook("gh pr create --label size:tiny")
+    assert p.returncode == 2 and "verify" not in p.stderr and "check: not recorded" in p.stderr
+
+
+@pytest.mark.parametrize("remote", ["", 3, "-x", "a b", ["origin"]])
+def test_a_bad_remote_in_the_config_stops_the_gate(remote):
+    with pytest.raises(g.GateError):
+        g.valid_config({**cfg("python"), "remote": remote})

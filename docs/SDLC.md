@@ -14,22 +14,22 @@ This is a `python` project.
 - There is no preview environment. Run the app locally (or in CI) and check it there.
 
 ### Steps
-1. Branch from the default branch. Write the failing test, then the change.
+1. Branch from the default branch, freshly fetched from `origin`. Write the failing test, then the change.
 2. Commit, then run the project check on that commit:
    `python3 scripts/pr-gate/pr_gate.py run-check`
 3. Run the changed flows as a user would and keep the evidence in a folder outside the repo:
    `python3 scripts/pr-gate/pr_gate.py record verify --verdict PASS --reviewer <who checked> --builder <who built> --provider <model> --surface run --flow "<what you did>" --evidence <folder>`
 4. Get an independent review against `REVIEW.md`. Fix every Important finding:
    `python3 scripts/pr-gate/pr_gate.py record code-review --verdict PASS --important 0 --reviewer <who reviewed> --builder <who built> --provider <model> --evidence <review file>`
-5. Open the PR with `.github/PULL_REQUEST_TEMPLATE.md`, or with `.github/PULL_REQUEST_TEMPLATE/tiny.md` and the label
+5. Open the PR (`gh pr create`) with `.github/PULL_REQUEST_TEMPLATE.md`, or with `.github/PULL_REQUEST_TEMPLATE/tiny.md` and the label
    `size:tiny`. Under Verification, `Tests first:` names the test that failed before the change. A Claude Code hook blocks `gh pr create` until steps 2 to 4 pass on HEAD.
 6. `python3 scripts/pr-gate/pr_gate.py publish --pr <n>` posts the results as receipts and sets the `pr-gate` status.
 7. Whoever merges judges the PR one last time with the default branch's copy of the gate, because the copy in the PR's
    checkout could have been edited. Merge only on success (use your default branch's name for `main`):
    `git fetch -q origin main && git show origin/main:scripts/pr-gate/pr_gate.py > /tmp/pr_gate.py && python3 -I /tmp/pr_gate.py gate --pr <n> --status`
    A PR that is behind its base branch fails here even if it was green before, because the two together were never checked (a PR that
-   changes only docs, and no protected path, may be behind). So merge one PR at a time. For the next one: fetch, merge the base into the branch,
-   redo steps 2 to 4 on the new commit, push, then steps 6 and 7. The PR stays open.
+   changes only docs, and no protected path, may be behind). So merge one PR at a time. For the next one: `git fetch origin`, merge `origin/<base>`
+   (your local copy of the base is still old), redo steps 2 to 4 on the new commit, push, then steps 6 and 7. The PR stays open.
 
 ### When you cannot start agents
 Steps 3 and 4 (and the check before a release) need someone who did not build the change. If this project may not start agents, or no review tool is set

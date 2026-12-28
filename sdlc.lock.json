@@ -1,5 +1,5 @@
 {
-  "adapter_sha256": "d45ab5a5008c1c83eb1c2148b9f04c0111cc406c7aebc7881c65a38f474bed0c",
+  "adapter_sha256": "f236ed02bd43c45f22dc9ee2276d521d74a089cd7c8f4fff2d6374bc0b4ae145",
   "files": {
     ".claude/settings.json": {
       "owner": "block",
@@ -33,15 +33,15 @@
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "66b926042270c5538389ba4ebe28f985657573bbb38de41eb9743220375695a2"
+      "sha256": "6cd0aa1c469017b222450878bf0e2aced9dc9d5668b1c6a17a18bafcd3958139"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",
-      "sha256": "e00bc61f1e424aea7ae03bce1806d6524dc22c86c4c57344ae1acb1b635aaa73"
+      "sha256": "7990f71b62cb10e1476ed29734a3bc508904eb71e79afed83f848b566ed8eb8c"
     },
     "scripts/pr-gate/pr_gate.py": {
       "owner": "vendored",
-      "sha256": "5949bff964eb12058cda2b34474e07f4ff829c555bbb20d7c41beddf527a5117"
+      "sha256": "88cdeb49d067078aedb58c14161a9d23d1c89c0164895fe1bd0ec13c0090f123"
     },
     "scripts/pr-gate/release.py": {
       "owner": "vendored",
@@ -49,5 +49,5 @@
     }
   },
   "schema": "psf.sdlc-lock/v1",
-  "template": "0.2.6"
+  "template": "0.2.7"
 }

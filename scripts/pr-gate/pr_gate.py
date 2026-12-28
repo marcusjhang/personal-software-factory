@@ -294,6 +294,9 @@ def judge(pr: dict, comments, ci: dict, cfg: dict) -> "tuple[list[str], list[str
     return problems, waiting
 
 
+REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def valid_config(cfg) -> dict:
     lists = ("check", "ci_checks", "tests", "tiny", "docs", "protected")
     ok = isinstance(cfg, dict) and all(
@@ -301,7 +304,8 @@ def valid_config(cfg) -> dict:
     verify = cfg.get("verify") if ok else None
     if (not ok or not isinstance(verify, dict) or not isinstance(verify.get("surfaces"), list)
             or not verify["surfaces"] or not all(_text(s) for s in verify["surfaces"])
-            or not isinstance(verify.get("screenshots"), bool) or not (cfg["check"] or cfg["ci_checks"])):
+            or not isinstance(verify.get("screenshots"), bool) or not (cfg["check"] or cfg["ci_checks"])
+            or not isinstance(cfg.get("remote", "origin"), str) or not REMOTE.fullmatch(cfg.get("remote", "origin"))):
         raise GateError(f"{CONFIG_PATH} is not a valid gate config; run `psf template install`")
     return cfg
 
@@ -541,9 +545,20 @@ def repo_name(args) -> str:
 
 def cmd_publish(args) -> int:
     repo, sha = repo_name(args), head_sha()
-    pr = load_pr(repo, args.pr)
-    if pr["head"] != sha:
+    try:
+        pr = load_pr(repo, args.pr)
+        if pr["head"] == sha:
+            post_records(repo, sha, args)
+    except Exception as e:
+        replace_old_status(repo, args.pr, e)
+        raise
+    if pr["head"] != sha:        # says nothing about the PR's commit, so its status stays
         raise GateError(f"PR #{args.pr} head is {pr['head'][:12]}, this checkout is {sha[:12]}")
+    args.status = True
+    return cmd_gate(args)
+
+
+def post_records(repo: str, sha: str, args) -> None:
     records = read_records(sha)
     posted = [parse_receipt(c["body"]) for c in load_comments(repo, args.pr) if c["permission"] in WRITERS]
     for kind, rec in records.items():
@@ -559,8 +574,6 @@ def cmd_publish(args) -> int:
             continue
         run("gh", "pr", "comment", str(args.pr), "--repo", repo, "--body", format_receipt(receipt))
         print(f"pr-gate: posted {kind} {rec['verdict']} for #{args.pr}")
-    args.status = True
-    return cmd_gate(args)
 
 
 def trusted_rules(repo: str, pr: dict) -> "tuple[dict, int | None]":
@@ -602,19 +615,23 @@ def status_context(pr: dict) -> str:
     return STATUS_CONTEXT if pr["base"] == pr["default"] else f"{STATUS_CONTEXT}/{pr['base']}"
 
 
+def replace_old_status(repo: str, number: int, why: Exception) -> None:
+    """An earlier success on this commit must not outlive a judge that could not finish."""
+    try:
+        raw = api(f"repos/{repo}/pulls/{number}")
+        where = {"base": raw["base"]["ref"], "default": raw["base"]["repo"]["default_branch"]}
+        set_status(repo, raw["head"]["sha"], status_context(where), "error", f"could not judge: {why}")
+    except Exception as also:
+        print(f"pr-gate: the old status may still show; could not replace it: {also}", file=sys.stderr)
+
+
 def cmd_gate(args) -> int:
     repo = repo_name(args)
     try:
         return judge_pr(repo, args)
     except Exception as e:
-        # An earlier success on this commit must not outlive a judge that could not finish.
         if args.status:
-            try:
-                raw = api(f"repos/{repo}/pulls/{args.pr}")
-                where = {"base": raw["base"]["ref"], "default": raw["base"]["repo"]["default_branch"]}
-                set_status(repo, raw["head"]["sha"], status_context(where), "error", f"could not judge: {e}")
-            except Exception as also:
-                print(f"pr-gate: the old status may still show; could not replace it: {also}", file=sys.stderr)
+            replace_old_status(repo, args.pr, e)
         raise
 
 
@@ -629,7 +646,7 @@ def judge_pr(repo: str, args) -> int:
     problems = extra + problems
     after = api(f"repos/{repo}/pulls/{args.pr}")
     if after["head"]["sha"] != pr["head"] or after["base"]["ref"] != pr["base"] \
-            or commits_behind(repo, pr["base"], pr["head"]) != pr["behind"]:
+            or not all_docs(pr["files"], cfg) and commits_behind(repo, pr["base"], pr["head"]) != pr["behind"]:
         raise GateError("the PR's head or base moved while judging; run the gate again")
     state = "failure" if problems else "pending" if waiting else "success"
     print(f"pr-gate: #{args.pr} at {pr['head'][:12]}: {state}")
@@ -644,7 +661,7 @@ def judge_pr(repo: str, args) -> int:
 
 def docs_only(cfg: dict, cwd: Path) -> bool:
     """Every file on this branch is documentation. False when that cannot be told."""
-    for base in ("origin/HEAD", "origin/main", "origin/master"):
+    for base in (f"{cfg.get('remote', 'origin')}/{name}" for name in ("HEAD", "main", "master")):
         try:
             changed = run("git", "diff", "--name-only", "-z", f"{base}...HEAD", cwd=cwd).split("\0")
             break
@@ -678,7 +695,7 @@ def is_pr_create(command: str) -> bool:
 
 
 def _is_pr_create(text: str) -> bool:
-    todo, seen = [(m.end(), False) for m in re.finditer(r"\bgh\s+", text)], set()
+    todo, seen = [(m.end(), False) for m in re.finditer(r"""\bgh["']?\s+""", text)], set()
     while todo:
         at, after_pr = place = todo.pop()
         if place in seen:
@@ -700,7 +717,7 @@ def _is_pr_create(text: str) -> bool:
             if value and (takes_value or value[1].strip("\"'")[:1] != "-"):
                 todo.append((value.end(), after_pr))
     # Words with escaped quotes defeat the reader above; this plain pattern takes any text as a word.
-    return re.search(r"\bgh\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b", text) is not None
+    return re.search(r"""\bgh["']?\s+(?:-\S+(?:\s+|=)\S+\s+)*pr\s+(?:create|new)\b""", text) is not None
 
 
 def first_cd(command: str) -> str:
