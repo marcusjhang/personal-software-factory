@@ -24,7 +24,12 @@ def two(git_repo, tmp_path, monkeypatch):  # noqa: F811
     gh.parent.mkdir()
     gh.write_text(f"#!{sys.executable}\nimport sys\nopen({str(tmp_path / 'calls')!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\nprint('https://github.com/x/pull/1')\n")
     gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
+    # Only the fake gh. Should the real one be reached all the same, it has no login.
+    path = [d for d in os.environ["PATH"].split(os.pathsep) if not os.path.exists(os.path.join(d, "gh"))]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(gh.parent), "/usr/bin", "/bin", *path]))
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "no-login"))
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.setenv(name, "none")
 
     def go(capsys, setting=None):
         if setting is not None:

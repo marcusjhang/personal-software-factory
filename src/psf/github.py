@@ -109,7 +109,7 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
         return None, f"cannot resolve branch: {err}"
     rc, _, err = _run(["git", "push", "-u", remote, head], cwd=ws)
     if rc != 0:
-        return None, f"git push failed: {err}"
+        return None, f"git push failed: {err or f'exit code {rc}'}"
 
     cmd = ["gh", "pr", "create", "--draft", "--title", title, "--body", body,
            "--base", base, "--head", head]
@@ -117,5 +117,5 @@ def publish_draft_pr(workspace: str | Path, *, title: str, body: str,
         cmd += ["--repo", repo]
     rc, out, err = _run(cmd, cwd=ws)
     if rc != 0:
-        return None, f"gh pr create failed: {err}"
+        return None, f"gh pr create failed: {err or out or f'exit code {rc}'}"
     return out.splitlines()[-1] if out else None, None

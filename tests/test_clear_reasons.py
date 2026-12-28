@@ -132,3 +132,119 @@ def test_odd_bytes_in_a_command_and_a_reason(repo, capsys):  # noqa: F811
     assert main(["cancel", work_id, "--reason", "caf\udce9"]) == 0
     log = EventLog(".psf/factory.db")
     assert log.for_work(work_id)[-1].payload["reason"] == "caf\ufffd" and log.verify_chain()[0]
+
+
+# -- found in the first check of 0.4.16 ----------------------------------------
+
+@pytest.mark.parametrize("fault", ["gates:\n  verify_commands: pytest", "gates:\n  [a]: 1\n  - x"])
+def test_a_broken_factory_file_does_not_undo_the_feedback_opt_out(repo, capsys, monkeypatch, fault):  # noqa: F811
+    assert main(["feedback", "opt-out"]) == 0
+    factory_text(repo, "gates:", fault)
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **k: pytest.fail("it called gh") if cmd[0] == "gh" else real(cmd, *a, **k))
+    capsys.readouterr()
+    for args in (["export", "--github", "o/r"], ["status"]):
+        assert main(["feedback", *args]) == 5
+        out, err = capsys.readouterr()
+        assert "invalid factory definition" in err and "hint" not in out
+
+
+def test_without_a_factory_the_feedback_defaults_hold(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert main(["feedback", "status"]) == 0 and "mode=hint" in capsys.readouterr().out
+    assert main(["--factory", "elsewhere", "feedback", "status"]) == 5
+
+
+@pytest.mark.parametrize("flag", ["--git", "--commit"])
+def test_the_message_after_a_refused_worktree_leads_to_the_work(git_repo, capsys, flag):  # noqa: F811
+    """Without repeating --git or --commit: the run had it, so the resume has it too."""
+    from test_early_stops import CHANGE
+    block = git_repo / ".git" / "refs" / "heads" / "psf"
+    block.write_text("0" * 40)
+    code, item, text, _ = run(git_repo, capsys, "implement", how=CHANGE, args=[flag])
+    assert code == 2 and f"psf resume {item['id']} {flag} --command" in text
+    block.unlink()
+    assert main(["resume", item["id"], "--command", f"python3 {git_repo / 'agent.py'}"]) == 0
+    assert (git_repo / ".psf" / "worktrees" / item["id"] / "new.txt").exists()
+    assert ("HandoffCommitted" in [e.type for e in EventLog(".psf/factory.db").for_work(item["id"])]) is (flag == "--commit")
+
+
+def test_a_worktree_that_takes_too_long_leaves_nothing_half_done(git_repo, capsys, monkeypatch):  # noqa: F811
+    real = subprocess.run
+
+    def slow(cmd, *args, **kwargs):
+        if cmd[:3] == ["git", "worktree", "add"]:
+            real(cmd, *args, **kwargs)
+            raise subprocess.TimeoutExpired(cmd, 120, stderr=b"Preparing \xff")
+        return real(cmd, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr("psf.workspace.subprocess.run", slow)
+        code, item, text, _ = run(git_repo, capsys, "none", args=["--commit"])
+    assert code == 2 and "120 seconds" in text
+    assert not (git_repo / ".psf" / "worktrees" / item["id"]).exists()
+    assert main(["resume", item["id"], "--command", f"python3 {git_repo / 'agent.py'}"]) == 0
+
+
+def test_a_draft_pr_without_an_answer_is_unknown_and_says_so(two, capsys, monkeypatch):  # noqa: F811
+    from psf import github
+    real = github._run
+
+    def hang(args, cwd):
+        if args[0] == "gh":
+            raise subprocess.TimeoutExpired(args, 180, stderr=b"\xff")
+        return real(args, cwd)
+    monkeypatch.setattr(github, "_run", hang)
+    _, _, text, _, _ = two(capsys)
+    assert "no answer in 180 seconds" in text and "may exist" in text and "no draft PR" not in text
+
+
+def test_a_gh_that_fails_without_a_word_or_cannot_start(two, tmp_path, capsys):  # noqa: F811
+    (tmp_path / "ghbin" / "gh").write_text("#!/bin/sh\nexit 7\n")
+    assert "gh pr create failed: exit code 7" in two(capsys)[2]
+
+
+def test_a_gh_that_cannot_start(two, capsys, monkeypatch):  # noqa: F811
+    from psf import github
+    real = github._run
+
+    def broken(args, cwd):
+        if args[0] == "gh":
+            raise PermissionError(13, "Permission denied", "gh")
+        return real(args, cwd)
+    monkeypatch.setattr(github, "_run", broken)         # never a broken file on PATH: the system would go on to the real gh
+    assert "no draft PR: [Errno 13] Permission denied" in two(capsys)[2]
+
+
+def test_a_missing_gh_says_where_the_work_is(two, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("psf.github.available", lambda: False)
+    text = two(capsys)[2]
+    assert "`gh` not available" in text and "the work is on branch psf/W-" in text
+
+
+def test_git_that_is_not_installed_or_does_not_trust_the_folder(git_repo, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    assert main(["run", "x", "--no-ask", "--git", "--runner", "mock"]) == 2
+    assert "dubious ownership" in capsys.readouterr().err
+    monkeypatch.setenv("PATH", "/nowhere")
+    assert main(["run", "x", "--no-ask", "--git", "--runner", "mock"]) == 2
+    assert "git cannot start" in capsys.readouterr().err
+
+
+def test_the_audit_names_the_wrong_key(repo, capsys):  # noqa: F811
+    factory_text(repo, "gates:", "gates:\n  verify_commands: pytest")
+    main(["audit"])
+    assert "did you mean 'verify_command'" in capsys.readouterr().out
+
+
+def test_odd_bytes_in_the_model_of_a_built_in_adapter():
+    from types import SimpleNamespace
+
+    from psf.agents import agent_record
+    from psf.canonical import digest
+    factory = SimpleNamespace(runner="subprocess", runner_options={"command": [sys.executable, "-m", "psf.adapters.claude", "--model", "caf\udce9"]})
+    assert digest(agent_record(factory))
+
+
+def test_a_long_review_with_two_decisions_is_not_blamed_on_its_length_alone(capsys, tmp_path):
+    got = answer(capsys, tmp_path, "review", '{"decision": "revise"}\n' + "x" * 25_000 + "\n" + APPROVE)
+    assert got["ok"] is False and "no other decision before an approval" in got["summary"]

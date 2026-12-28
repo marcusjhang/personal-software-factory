@@ -285,8 +285,8 @@ def handle(task: dict, harness: str, *, model: str | None = None, timeout: int =
         data = review_decision(out)
         if not data:
             if len(out) > REVIEW_TAIL:
-                emit(False, {}, f"no clear decision in the review; it has {len(out)} characters, and the decision that ends it must fit in the last "
-                                f"{REVIEW_TAIL}: ...{out[-80:]}")
+                emit(False, {}, f"no clear decision in the review of {len(out)} characters. The decision that ends it must fit in the last "
+                                f"{REVIEW_TAIL}, with no other decision before an approval: ...{out[-60:]}")
             emit(False, {}, f"no clear decision in the review: {out[-200:]}")
         emit(True, data, out[-200:])
     emit(False, {}, f"unknown role {role}")

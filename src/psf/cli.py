@@ -25,10 +25,9 @@ DEFAULT_FACTORY = "factory"
 DEFAULT_LEDGER = ".psf/factory.db"
 
 def _feedback_cfg(args) -> tuple[str | None, str]:
-    try:
-        factory = load_factory(args.factory)
-    except FactoryError:
+    if args.factory == DEFAULT_FACTORY and not factory_file(args.factory).exists():
         return None, "hint"
+    factory = load_factory(args.factory)        # a broken file is an error: it may hold an opt-out
     fb = getattr(factory, "feedback", {}) or {}
     mode = fb.get("mode") or ("auto" if fb.get("publish") else "hint")
     return fb.get("upstream"), mode
@@ -394,15 +393,36 @@ def _supervisor(factory):
 
 
 def _git_error(e: subprocess.SubprocessError) -> str:
-    return "git failed: " + _printable((getattr(e, "stderr", None) or str(e))[-300:])
+    said = getattr(e, "stderr", None) or ""
+    if isinstance(e, subprocess.TimeoutExpired):        # its stderr is bytes, and half a story
+        said = f"`{' '.join(map(str, e.cmd[:3]))}` gave no answer in {e.timeout:g} seconds"
+    return "git failed: " + _printable((said or str(e))[-300:])
+
+
+def _git_head_error() -> str:
+    """Why git cannot read a commit here; empty when it can."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        return f"git cannot start: {e}"
+    return "" if p.returncode == 0 else f"git says: {_printable(p.stderr[-400:])}"
+
+
+def _resume_command(args, work_id: str, git_flag: str) -> str:
+    import shlex
+
+    paths = [x for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
+             if getattr(args, name) != default for x in (f"--{name}", getattr(args, name))]
+    agent = ["--command", args.command] if getattr(args, "command", None) else []
+    return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, git_flag, *map(shlex.quote, agent)])
 
 
 def cmd_run(args) -> int:
     factory, log, wf = _load(args)
     git_flag = "--commit" if getattr(args, "commit", False) else "--git" if args.git else ""
-    if git_flag and subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode:
-        print(f"{git_flag} needs a git repo with at least one commit: run `git init` if it is not a repo yet, commit, and run this again. "
-              "Nothing was started.", file=sys.stderr)
+    problem = _git_head_error() if git_flag else ""
+    if problem:
+        print(f"{git_flag} needs a git repo with at least one commit. Nothing was started. {problem}", file=sys.stderr)
         return 2
     if getattr(args, "runner", None):
         factory.runner = args.runner
@@ -437,8 +457,9 @@ def cmd_run(args) -> int:
     from .durability import Fenced
 
     durability = Durability(Path(args.ledger).with_name("durability.db"))
+    foreman = Foreman(factory, wf, durability=durability, classifier=classifier)
     try:
-        result = Foreman(factory, wf, durability=durability, classifier=classifier).run(
+        result = foreman.run(
             args.goal, approve=not args.no_approve, finish=args.finish,
             repo=repo, use_git=args.git or getattr(args, "commit", False),
             commit=getattr(args, "commit", False),
@@ -447,7 +468,7 @@ def cmd_run(args) -> int:
         print(f"run stopped: {e}", file=sys.stderr)
         return 2
     except subprocess.SubprocessError as e:
-        print(f"run stopped: {_git_error(e)}\n  to go on once git works: psf resume {log.last().work_id} {git_flag}", file=sys.stderr)
+        print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
     ok, msg = log.verify_chain()
     work = result.work
@@ -465,27 +486,36 @@ def cmd_run(args) -> int:
     if getattr(args, "github", False) and work.state in ("HANDOFF", "DONE") and (args.git or getattr(args, "commit", False)):
         from .github import available, find_pr_for_branch, pr_target, publish_draft_pr
 
+        wt = repo / ".psf" / "worktrees" / work.id
+        branch = f"psf/{work.id}"
+        where = f"\n  the work is on branch {branch}, in {wt}"
         if not available():
-            print("  github: `gh` not available; skipping draft PR", file=sys.stderr)
+            print(f"  github: `gh` not available; skipping draft PR{where}", file=sys.stderr)
             return 0
         try:
             remote, pr_repo = pr_target(repo)
         except ValueError as e:
-            print(f"  github: no draft PR: {e}", file=sys.stderr)
+            print(f"  github: no draft PR: {e}{where}", file=sys.stderr)
         else:
-            wt = repo / ".psf" / "worktrees" / work.id
-            branch = f"psf/{work.id}"
             key = f"{work.id}:github.pr"
 
             why = ""
 
             def _sender():
                 nonlocal why
-                url, err = publish_draft_pr(wt, title=work.goal,
-                                            body=f"Work item {work.id}\nspec {work.spec_digest}",
-                                            remote=remote, repo=pr_repo)
+                try:
+                    url, err = publish_draft_pr(wt, title=work.goal,
+                                                body=f"Work item {work.id}\nspec {work.spec_digest}",
+                                                remote=remote, repo=pr_repo)
+                except subprocess.TimeoutExpired as e:
+                    why = (f"draft PR UNKNOWN: `{' '.join(e.cmd[:2])}` gave no answer in {e.timeout:g} seconds. The branch or the PR may exist: "
+                           "look on GitHub before you try again")
+                    raise
+                except OSError as e:
+                    why = f"no draft PR: {e}"
+                    raise
                 if err:
-                    why = err
+                    why = f"no draft PR: {err}"
                     raise RuntimeError(err)
                 return {"url": url}
 
@@ -497,7 +527,7 @@ def cmd_run(args) -> int:
             if item.status != "CONFIRMED":
                 item = durability.send(key, _sender)
             if why:
-                print(f"  github: no draft PR: {_printable(why)}\n  the work is on branch {branch}, in {wt}", file=sys.stderr)
+                print(f"  github: {_printable(why)}{where}", file=sys.stderr)
             else:
                 print(f"  github: draft PR {item.status} ({item.response_digest or item.status})")
     return 0 if work.state in ("DONE", "HANDOFF") else 3
@@ -590,21 +620,22 @@ def cmd_resume(args) -> int:
     elif log.for_work(args.work_id) and used != agent_record(factory) and resumable(wf.fold(args.work_id)):
         print(f"{args.work_id}: psf cannot tell which agent this run used. Resume again with the options of the run: `--harness "
               "claude|opencode|codex` (with its `--model` and `--permissions`), `--command \"...\"` for your own, or `--runner mock`. "
-              "Add `--commit` if the run had it.", file=sys.stderr)
+              "Add `--git` or `--commit` if the run had it.", file=sys.stderr)
         return 2
     work = wf.fold(args.work_id) if log.for_work(args.work_id) else None
     had_spec = bool(work and work.approval_digest)
-    supervisor = (work and work.options or {}).get("supervisor")
+    options = work and work.options or {}
+    supervisor = options.get("supervisor")
     if args.no_supervise:
         factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": False}
     elif supervisor:      # `--supervise` and `--classifier` of the run still hold
         factory.classifier["provider"] = supervisor
         factory.classifier["supervisor"] = {**factory.supervisor_config, "enabled": True}
     repo = _worktree_repo(args.work_id)
-    commit = bool(getattr(args, "commit", False))
+    commit = bool(args.commit or options.get("commit"))
     has_branch = bool(subprocess.run(["git", "branch", "--list", f"psf/{args.work_id}"], cwd=str(repo),
                                      capture_output=True, text=True).stdout.strip())
-    use_git = bool(args.git or commit or has_branch
+    use_git = bool(args.git or commit or options.get("git") or has_branch
                    or (repo / ".psf" / "worktrees" / args.work_id).exists())
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     try:

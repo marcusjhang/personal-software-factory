@@ -126,7 +126,10 @@ def load(path: str | Path) -> Factory:
         p = p / "factory.yml"
     if not p.exists():
         raise FactoryError(f"factory definition not found: {p}")
-    raw = yaml.safe_load(p.read_text())
+    try:
+        raw = yaml.safe_load(p.read_text())
+    except yaml.YAMLError as e:
+        raise FactoryError(f"invalid factory definition:\n  - {p} is not valid YAML: {' '.join(str(e).split())}") from e
     errors = validate(raw, base_dir=p.parent)
     if errors:
         raise FactoryError("invalid factory definition:\n  - " + "\n  - ".join(errors))

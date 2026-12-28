@@ -69,7 +69,13 @@ class Workspace:
                 add = ["git", "worktree", "add", str(path), branch]
             else:
                 add = ["git", "worktree", "add", "-b", branch, str(path), base]
-            subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, errors="replace", timeout=120)
+            try:
+                subprocess.run(add, cwd=str(repo_path), check=True, capture_output=True, text=True, errors="replace", timeout=120)
+            except subprocess.SubprocessError:
+                # `path` did not exist before: what is there now is half a checkout, and a resume would take it for the work.
+                subprocess.run(["git", "worktree", "remove", "-f", "-f", str(path)], cwd=str(repo_path), capture_output=True)
+                shutil.rmtree(path, ignore_errors=True)
+                raise
             return cls(path, is_temp=False, branch=branch, repo=repo_path)
         path = Path(tempfile.mkdtemp(prefix=f"psf-{name}-"))
         # A deterministic gate (e.g. `pytest`) needs the project present. With a

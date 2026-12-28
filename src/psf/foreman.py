@@ -62,12 +62,13 @@ class Foreman:
             self.classifier = build_classifier(factory.classifier)
         self._sup_state: SupervisorState | None = None
         self._lease: tuple[str, int] | None = None
+        self.work_id = ""        # of the item that run() made
 
     def run(self, goal: str, *, work_id: str | None = None, approve: bool = True,
             repo: str | Path | None = None, use_git: bool = False, finish: bool = True,
             commit: bool = False) -> RunResult:
         work = self.wf.create(goal, work_id, max_attempts=self.factory.max_attempts)
-        goal = work.goal        # as the ledger has it
+        self.work_id, goal = work.id, work.goal        # the goal as the ledger has it
         self._log_agent(work.id)
         approver = self._spec_approver(approve)
         self.wf.log.append("RunOptions", {"git": use_git, "commit": commit, "approver": approver,

@@ -175,7 +175,7 @@ def agent_record(factory: Any) -> dict[str, Any]:
         return {"runner": "subprocess", "command_digest": digest(clean_text([str(c) for c in factory.runner_options.get("command") or []]))}
     # The adapter reads these two from the environment when they are not given, and that may differ at the resume.
     options = {"--permissions": os.environ.get("PSF_PERMISSIONS") or "workspace", "--model": os.environ.get("PSF_MODEL", ""), **known[1]}
-    return {"runner": "subprocess", "harness": known[0], "permissions": options["--permissions"], "model": options["--model"]}
+    return clean_text({"runner": "subprocess", "harness": known[0], "permissions": options["--permissions"], "model": options["--model"]})
 
 
 def build_runner(factory: Any) -> Runner:

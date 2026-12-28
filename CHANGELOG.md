@@ -6,17 +6,22 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Changed
 - `gates` and `limits` in `factory/factory.yml` refuse a key that psf does not know, and name the nearest one. Before, `verify_commands` instead of
-  `verify_command` was ignored, so the check never ran. A file with such a key stops every command that loads it until the key is corrected.
+  `verify_command` was ignored, so the check never ran. Until such a key is corrected, `psf run`, `resume` and every other command that needs the file stop,
+  `psf audit` fails and names it, and `psf upgrade` rolls back.
+- `psf feedback` stops when the factory file is broken. Before, it went on as if feedback was allowed, also when the file held an opt-out.
 
 ### Added
 - `psf resume --no-supervise` goes on without the supervisor that the run or the factory file uses.
 
 ### Fixed
-- `psf run --git` or `--commit` in a folder without a git commit says so before any agent runs. Before, it showed a traceback after the spec. When git
-  refuses the worktree for another reason, the message has the reason and the command to go on.
-- `psf run --github` says why there is no draft PR when the push or `gh` fails, and where the work is. The exit code still tells how the run itself ended.
-- A review of more than 20,000 characters without a readable decision is BLOCKED with that limit as the reason.
-- `--command` and `cancel --reason` with bytes that are not text no longer end in an encoding error.
+- `psf run --git` or `--commit` where git cannot read a commit says so, in git's words, before any agent runs. Before, it showed a traceback after the spec.
+  When git refuses the worktree later or takes too long, the message has the reason and the command to go on, and no half checkout stays behind.
+- `psf resume` keeps `--git` and `--commit` of the run, whatever step it stopped at. Before, a run that stopped before its worktree existed could go on
+  without one, and its work was lost.
+- `psf run --github` says why there is no draft PR when the push or `gh` fails, and where the work is. When `gh` gives no answer it says that the PR may
+  exist. The exit code still tells how the run itself ended.
+- A review of more than 20,000 characters without a clear decision is BLOCKED with that limit in the reason.
+- `--command`, `--model` and `cancel --reason` with bytes that are not text no longer end in an encoding error, and a factory file that is not YAML no longer in a traceback.
 
 ## 0.4.15 — 2026-12-29
 
