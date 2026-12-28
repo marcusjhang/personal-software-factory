@@ -33,7 +33,7 @@
     },
     "docs/SDLC.md": {
       "owner": "block",
-      "sha256": "6f057d098ce58f0091fa168d6ee786d60707a3bbd2e55d2495368be685f24e70"
+      "sha256": "8ea122b5bb2b98382ec4e5735f16b85eac3e3808538cd3940621f13102004628"
     },
     "scripts/pr-gate/config.json": {
       "owner": "vendored",

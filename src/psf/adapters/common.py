@@ -180,8 +180,9 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
         try:
             wrapper = json.loads(out)
             if isinstance(wrapper, dict) and ("result" in wrapper or wrapper.get("type") == "result"):
-                result = wrapper.get("result")
-                out = "" if result is None else str(result).strip()
+                if wrapper.get("result") is None:       # no answer: what claude reports is the reason
+                    return ws, p.returncode, "", (p.stderr or "").strip() or out
+                out = str(wrapper["result"]).strip()
         except ValueError:
             pass
     return ws, p.returncode, out, (p.stderr or "").strip()

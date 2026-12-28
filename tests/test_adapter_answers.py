@@ -11,9 +11,9 @@ from psf.adapters import common
 from psf.cli import main
 
 
-def answer(capsys, tmp_path, role, text, harness="claude"):
+def answer(capsys, tmp_path, role, text, harness="claude", rc=0):
     def runner(cmd, **_):
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(text if isinstance(text, dict) else {"result": text}) if harness == "claude" else text, "")
+        return subprocess.CompletedProcess(cmd, rc, json.dumps(text if isinstance(text, dict) else {"result": text}) if harness == "claude" else text, "")
     run_task = common.run_task
     common.run_task = lambda task, h, **kw: run_task(task, h, **kw, runner=runner)
     try:
@@ -36,6 +36,13 @@ def test_an_empty_answer_is_a_failure(capsys, tmp_path, role, text, harness):
 def test_a_claude_report_without_a_result_is_an_empty_answer(capsys, tmp_path, result):
     got = answer(capsys, tmp_path, "implement", result)
     assert got["ok"] is False and "empty answer" in got["summary"]
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+@pytest.mark.parametrize("role", ["spec", "implement", "review"])
+def test_a_claude_report_without_a_result_keeps_its_error(capsys, tmp_path, role, rc):
+    got = answer(capsys, tmp_path, role, {"type": "result", "is_error": True, "errors": ["529 overloaded"]}, rc=rc)
+    assert got["ok"] is False and "529 overloaded" in got["summary"]
 
 
 def test_prose_is_still_a_spec_and_a_build(capsys, tmp_path):

@@ -5,7 +5,7 @@ What changed in psf and why. Newest first. Consumer projects get template change
 ## 0.4.6 — 2026-12-28
 
 ### Fixed
-- An agent that ends without an error but says nothing has failed its step: the run ends BLOCKED (REJECTED at triage) and names the reason. Before,
+- An agent that ends without an error but says nothing has failed its step: the run ends BLOCKED with the reason (at triage: REJECTED, without one). Before,
   a silent agent counted as a finished build or an approving review, and the run could end DONE. How an answer with text in it is read has not changed.
 
 ### Added
