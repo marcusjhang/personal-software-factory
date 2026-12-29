@@ -2,6 +2,22 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.19 — 2026-12-29
+
+### Added
+- `psf stop <id>` ends the run of an item from another terminal, with its agent, and says how to go on.
+
+### Fixed
+- An agent never works on after its psf stopped waiting for it. Before, a build that ran into the timeout, or whose psf was killed, went on in the worktree, and the
+  next attempt or `psf resume` started a second agent next to it. Now everything that the agent started ends with it, also after `kill -9` of psf, and `resume` waits for that.
+  The same holds for the commands in `verify_command`.
+- `kill` of psf and closing its terminal end a run like Ctrl-C: the agent stops, the item is free at once, and psf says how to go on. The exit code is 143 or 129.
+  `nohup psf run` still goes on.
+- A killed psf that its parent has not noticed yet no longer blocks `psf resume`.
+
+### Changed
+- Agents and check commands get no terminal: one that asks a question there gets no answer instead of waiting for it.
+
 ## 0.4.18 — 2026-12-29
 
 ### Fixed

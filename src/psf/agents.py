@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import procs
 from .canonical import clean_text, digest, digest_bytes
+from .durability import owner_name
 
 
 @dataclass
@@ -117,9 +119,7 @@ class SubprocessRunner:
         if not command:
             raise RuntimeError("subprocess runner has no command configured")
         try:
-            proc = subprocess.run(command, input=json.dumps(task.to_dict()),
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
-                                  env=self.env)
+            proc = procs.run(command, input=json.dumps(task.to_dict()), timeout=self.timeout, env=self.env, owner=owner_name())
         except FileNotFoundError:
             return AgentResult(False, {}, summary=f"harness command not found: {command[0]}")
         except subprocess.TimeoutExpired:

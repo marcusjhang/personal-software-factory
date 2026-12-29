@@ -1,0 +1,258 @@
+"""An agent never works on after its psf stopped waiting for it, so there is one agent per item at any time."""
+
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from psf import procs, verifygate
+from psf.adapters import common
+from psf.agents import AgentTask, SubprocessRunner
+from psf.cli import main
+from psf.durability import Durability, owner_alive, owner_name
+from psf.events import EventLog
+from psf.foreman import Foreman
+from psf.state import GateError, Workflow
+from test_agent_failure import repo  # noqa: F401
+from test_early_stops import git_repo  # noqa: F401
+
+# Writes its pid all the time. `own` gives it a process group of its own, as the tools of real agents have.
+WRITER = """
+import os, sys, time
+if "own" in sys.argv: os.setsid()
+if "deaf" in sys.argv:
+    import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)
+end = time.time() + 40
+while time.time() < end:
+    with open(sys.argv[1], "a") as f: f.write(f"{os.getpid()}\\n")
+    time.sleep(0.05)
+"""
+AGENT = """
+import json, os, subprocess, sys
+task = json.load(sys.stdin)
+if task["role"] == "implement":
+    subprocess.run([sys.executable, "writer.py", "beats", *os.environ.get("HOW", "").split()], cwd=%r)
+out = {"verify": {"passed": True, "findings": []}, "review": {"decision": "approve"}, "triage": {"decision": "spec"},
+       "implement": {"artifact_digest": "sha256:x"}}.get(task["role"], {"title": "t"})
+print(json.dumps({"ok": True, "output": out}))
+"""
+
+
+@pytest.fixture
+def busy(git_repo):  # noqa: F811
+    (git_repo / "writer.py").write_text(WRITER)
+    (git_repo / "agent.py").write_text(AGENT % str(git_repo))
+    return git_repo
+
+
+def beats(where):
+    f = where / "beats"
+    return f.read_text().split() if f.exists() else []
+
+
+def until(what, seconds=20):
+    end = time.time() + seconds
+    while not what():
+        assert time.time() < end, "it did not happen in time"
+        time.sleep(0.05)
+
+
+def quiet(where):
+    """Nobody writes any more."""
+    before = len(beats(where))
+    time.sleep(0.4)
+    return before > 0 and len(beats(where)) == before
+
+
+def start(busy, *args, how="", before=None):
+    work = subprocess.Popen([sys.executable, "-m", "psf.cli", *(args or ("run", "x", "--no-ask", "--git", "--runner", "subprocess", "--command",
+                                                                       f"{sys.executable} {busy / 'agent.py'}"))],
+                            cwd=busy, env={**os.environ, "HOW": how}, start_new_session=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=before)
+    return work
+
+
+def item(busy):
+    log = EventLog(busy / ".psf/factory.db")
+    work_id = next(e.work_id for e in reversed(list(log)) if e.work_id)
+    return Workflow(log).fold(work_id)
+
+
+@pytest.mark.parametrize("how", ["", "own", "own deaf"])
+def test_a_timeout_ends_all_that_the_agent_started(tmp_path, monkeypatch, how):
+    (tmp_path / "writer.py").write_text(WRITER)
+    (tmp_path / "agent.py").write_text(AGENT % str(tmp_path))
+    monkeypatch.setenv("HOW", how)
+    got = SubprocessRunner([sys.executable, str(tmp_path / "agent.py")], timeout=2).run(AgentTask("implement", "x"))
+    assert not got.ok and "timed out after 2s" in got.summary and quiet(tmp_path)
+
+
+def test_a_timeout_of_a_check_ends_all_that_it_started(tmp_path):
+    (tmp_path / "writer.py").write_text(WRITER)
+    rc, out = verifygate.run(tmp_path, f"sh -c '{shlex.quote(sys.executable)} writer.py beats own; true'", timeout=2)
+    assert rc == 127 and "timed out" in out and quiet(tmp_path)
+
+
+def test_a_timeout_in_the_adapter_ends_all_that_the_harness_started(tmp_path, monkeypatch):
+    (tmp_path / "writer.py").write_text(WRITER)
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin/claude"
+    fake.write_text(f"#!/bin/sh\n{shlex.quote(sys.executable)} writer.py beats own\ntrue\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with pytest.raises(subprocess.TimeoutExpired):
+        common.run_task({"role": "implement", "goal": "x", "workspace": str(tmp_path)}, "claude", timeout=2)
+    assert quiet(tmp_path)
+
+
+@pytest.mark.parametrize("how", ["", "own"])
+@pytest.mark.parametrize("sig,code", [("INT", 130), ("TERM", 143), ("HUP", 129), ("KILL", -9)])
+def test_a_stopped_run_takes_its_agent_along(busy, sig, code, how):
+    # A shell starts a background job with SIGINT ignored, so give the child the usual one.
+    work = start(busy, how=how, before=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+    until(lambda: beats(busy))
+    work.send_signal(getattr(signal, f"SIG{sig}"))
+    out, err = work.communicate(timeout=30)
+    assert work.returncode == code
+    until(lambda: quiet(busy))
+    w = item(busy)
+    held = Durability(busy / ".psf/durability.db").lease(w.id)
+    assert w.state == "BUILD"
+    if sig == "KILL":
+        assert held
+    else:
+        assert not held and f"stopped: {w.id} is BUILD" in err and f"resume {w.id}" in err and "Traceback" not in err
+
+
+def test_nohup_still_holds(busy):
+    work = start(busy, before=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+    until(lambda: beats(busy))
+    work.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+    assert work.poll() is None and not quiet(busy)
+    work.terminate()
+    work.communicate(timeout=30)
+    assert work.returncode == 143
+
+
+def test_a_resume_right_after_a_kill_never_makes_two_agents(busy):
+    work = start(busy, how="own deaf")
+    until(lambda: beats(busy))
+    work.kill()
+    work.communicate()
+    again = start(busy, "resume", item(busy).id, "--command", f"{sys.executable} {busy / 'agent.py'}")
+    first = beats(busy)[0]
+    until(lambda: set(beats(busy)) - {first})
+    seen = beats(busy)
+    assert first not in seen[next(i for i, b in enumerate(seen) if b != first):]
+    again.terminate()
+    again.communicate(timeout=30)
+    until(lambda: quiet(busy))
+
+
+def test_psf_stop(busy, capsys):
+    work = start(busy)
+    until(lambda: beats(busy))
+    w = item(busy)
+    capsys.readouterr()
+    assert main(["stop", w.id]) == 0
+    out = capsys.readouterr().out
+    assert f"{w.id}  BUILD  stopped" in out and f"psf resume {w.id}" in out
+    work.communicate(timeout=5)
+    assert work.returncode == 143 and quiet(busy)
+    assert main(["stop", w.id]) == 2 and "no psf works on it" in capsys.readouterr().err
+
+
+def test_psf_stop_never_signals_a_process_it_is_not_sure_of(busy, capsys):
+    main(["run", "x", "--no-ask", "--runner", "mock", "--no-approve"])
+    w, other = item(busy), subprocess.Popen(["sleep", "30"])
+    try:
+        d = Durability(busy / ".psf/durability.db")
+        for owner, says in ((f"psf-{other.pid}", "cannot tell for sure"), (f"psf-{other.pid}@MonJan1000000", "no psf works on it"),
+                            ("someone", "cannot tell for sure")):
+            epoch = d.claim(w.id, owner, 60)
+            capsys.readouterr()
+            assert main(["stop", w.id]) == 2 and says in capsys.readouterr().err and other.poll() is None
+            assert d.release(w.id, owner, epoch)
+    finally:
+        other.kill()
+
+
+def test_a_resume_waits_for_an_agent_that_is_still_ending(tmp_path, monkeypatch):
+    from psf.schema import load
+    monkeypatch.chdir(tmp_path)
+    assert main(["init"]) == 0
+    wf, d = Workflow(EventLog(tmp_path / "l.db")), Durability(tmp_path / "d.db")
+    f = Foreman(load("factory"), wf, durability=d)
+    w = wf.create("x", None, max_attempts=2)
+    gone = subprocess.Popen(["true"])
+    owner = owner_name(gone.pid)
+    gone.wait()
+    epoch = d.claim(w.id, owner, 60)
+    monkeypatch.setattr(procs, "wait_for_guards", lambda owner: False)
+    with pytest.raises(GateError, match="still ending"):
+        f._acquire(w.id, take_dead=True)
+    assert d.lease(w.id)["epoch"] == epoch
+
+
+def test_a_normal_end_is_as_before(tmp_path):
+    p = procs.run([sys.executable, "-c", "import sys; print(sys.stdin.read() + 'é'); sys.exit(3)"], input="in", timeout=20, owner=owner_name())
+    assert (p.returncode, p.stdout.strip()) == (3, "iné")
+    assert procs.run(["printf", r"a\377b"], timeout=5).stdout == "a\ufffdb"        # bytes that are not text
+    assert procs.run(["cat"], timeout=5).stdout == ""       # no input: it does not wait for the terminal
+    assert procs.wait_for_guards(owner_name(), timeout=0)
+    with pytest.raises(FileNotFoundError):
+        procs.run(["no-such-program"], owner=owner_name())
+
+
+def test_without_ps_the_group_is_still_stopped(tmp_path, monkeypatch):
+    (tmp_path / "writer.py").write_text(WRITER)
+    monkeypatch.setattr(procs, "_table", lambda: None)
+    with pytest.raises(subprocess.TimeoutExpired):
+        procs.run(["sh", "-c", f"{shlex.quote(sys.executable)} writer.py beats; true"], cwd=str(tmp_path), timeout=2, owner="psf-1")
+    assert quiet(tmp_path)
+
+
+def test_psf_run_in_a_thread_works(repo):  # noqa: F811
+    import threading
+    got = []
+    t = threading.Thread(target=lambda: got.append(main(["run", "x", "--no-ask", "--runner", "mock"])))
+    t.start()
+    t.join()
+    assert got == [0] and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+
+def test_a_dead_psf_that_nobody_waited_for_is_dead():
+    p = subprocess.Popen(["sleep", "30"])
+    owner = owner_name(p.pid)
+    assert "@" in owner and owner_alive(owner) is True
+    p.kill()
+    until(lambda: owner_alive(owner) is False)      # p.wait() has not run
+    p.wait()
+
+
+def test_a_second_ctrl_c_leaves_the_rest_to_the_guard(tmp_path, monkeypatch):
+    (tmp_path / "writer.py").write_text(WRITER)
+
+    def cut_short(pid):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(procs, "stop_tree", cut_short)
+    with pytest.raises(KeyboardInterrupt):
+        procs.run([sys.executable, "writer.py", "beats"], cwd=str(tmp_path), timeout=2, owner=owner_name())
+    until(lambda: quiet(tmp_path))
+
+
+def test_psf_stop_names_the_right_way_on(busy, capsys, monkeypatch):
+    """The item was in the commit when it stopped: `psf handoff` finishes it, with the paths that the user gave."""
+    monkeypatch.setattr("psf.foreman.commit_handoff", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert main(["--ledger", ".psf/l.db", "run", "x", "--no-ask", "--commit", "--runner", "mock"]) == 130
+    work_id = EventLog(busy / ".psf/l.db").last().work_id
+    psf = subprocess.Popen(["sleep", "30"])
+    Durability(busy / ".psf/durability.db").claim(work_id, owner_name(psf.pid), 60)
+    capsys.readouterr()
+    assert main(["--ledger", ".psf/l.db", "stop", work_id]) == 0
+    assert psf.wait() == -signal.SIGTERM and f"to go on: psf --ledger .psf/l.db handoff {work_id}" in capsys.readouterr().out

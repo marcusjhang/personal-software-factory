@@ -17,9 +17,9 @@ import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
+from .. import procs
 from ..canonical import clean_text
 
 DEFAULT_MODEL = {
@@ -222,7 +222,7 @@ def command(harness: str, prompt: str, ws: str, model: str | None,
 
 
 def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int = 900,
-             permissions: str = "workspace", runner=subprocess.run):
+             permissions: str = "workspace", runner=procs.run):
     ws = task.get("workspace") or os.getcwd()
     prompt = build_prompt(task)
     if harness == "codex":
@@ -232,7 +232,7 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
         os.close(fd)
         try:
             cmd = command(harness, prompt, ws, model, out_file=out_file, permissions=permissions)
-            p = runner(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=ws)
+            p = runner(cmd, input=prompt, timeout=timeout, cwd=ws)
             try:
                 out = pathlib.Path(out_file).read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
@@ -244,7 +244,7 @@ def run_task(task: dict, harness: str, *, model: str | None = None, timeout: int
             except OSError:
                 pass
     cmd = command(harness, prompt, ws, model, permissions=permissions)
-    p = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=ws)
+    p = runner(cmd, timeout=timeout, cwd=ws)
     out = (p.stdout or "").strip()
     if harness == "claude":
         # `--output-format json` wraps the agent's final text in {"result": ...}

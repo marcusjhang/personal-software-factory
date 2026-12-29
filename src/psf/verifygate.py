@@ -23,6 +23,9 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from . import procs
+from .durability import owner_name
+
 INTEGRATION_MARKERS = (
     "requests", "httpx", "aiohttp", "urllib", "http.client", "socket",
     "websocket", "websockets", "grpc", "openai", "anthropic", "boto3",
@@ -37,8 +40,7 @@ _CONNECT_MARKERS = ("curl", "http", "connect", "smoke", "e2e", "integration",
 def run(ws: str | Path, command: str, *, env: dict | None = None, timeout: int = 600):
     e = {**os.environ, **(env or {})}
     try:
-        p = subprocess.run(shlex.split(command), cwd=str(ws), capture_output=True,
-                           text=True, errors="replace", timeout=timeout, env=e)
+        p = procs.run(shlex.split(command), cwd=str(ws), timeout=timeout, env=e, owner=owner_name())
         return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
     except (OSError, subprocess.SubprocessError) as exc:  # noqa: BLE001
         return 127, f"error: {exc}"

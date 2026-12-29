@@ -110,15 +110,17 @@ def backoff_seconds(attempt: int, *, base: float = 1.0, cap: float = 100.0,
 
 
 def _start_token(pid: int) -> str | None:
-    """A process's start time, so a reused pid is not mistaken for the original owner."""
+    """A process's start time, so a reused pid is not mistaken for the original owner. Empty when it has ended and only
+    its parent has not noticed yet."""
     import subprocess
 
     try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+        out = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True,
                              text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
-    return "".join(ch for ch in out if ch.isalnum()) or None
+    status, _, started = out.partition(" ")
+    return "" if status.startswith("Z") else "".join(ch for ch in started if ch.isalnum()) or None
 
 
 def owner_name(pid: int | None = None) -> str:

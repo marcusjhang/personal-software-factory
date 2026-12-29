@@ -77,7 +77,6 @@ def test_the_prompt_of_a_harness_has_no_character_a_command_cannot_carry(harness
 
     def runner(cmd, **kw):
         seen["prompt"] = kw.get("input") or next(c for c in cmd if "Goal: " in c)
-        assert kw["errors"] == "replace"
         return subprocess.CompletedProcess(cmd, 0, "ok", "")
     run_task({"role": "implement", "goal": "a\0b \ud800", "workspace": str(tmp_path)}, harness, runner=runner)
     assert "\0" not in seen["prompt"] and seen["prompt"].encode()

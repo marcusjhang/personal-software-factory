@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import re
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from . import __version__
@@ -423,41 +426,77 @@ def _git_head_error() -> str:
     return "" if p.returncode == 0 else f"git says: {_printable(p.stderr[-400:])}"
 
 
+def _paths(args) -> str:
+    """` --factory f --ledger l`, as far as the user gave them."""
+    import shlex
+
+    return "".join(f" --{name} {shlex.quote(getattr(args, name))}" for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
+                   if getattr(args, name) != default)
+
+
 def _resume_command(args, factory, work_id: str, git_flag: str) -> str:
     import shlex
 
     from .agents import built_in
 
-    paths = [x for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
-             if getattr(args, name) != default for x in (f"--{name}", getattr(args, name))]
     if factory.runner == "mock" or built_in(factory):       # the ledger has it
         agent = []
     elif getattr(args, "command", None):
         agent = ["--command", args.command if args.command.isprintable() else "<the same command>"]
     else:
         agent = ["--runner", "subprocess"] if getattr(args, "runner", None) == "subprocess" else []
-    return " ".join(["psf", *map(shlex.quote, paths), "resume", work_id, *filter(None, [git_flag]), *map(shlex.quote, agent)])
+    return " ".join([f"psf{_paths(args)}", "resume", work_id, *filter(None, [git_flag]), *map(shlex.quote, agent)])
 
 
-def _stopped(args, wf, work_id: str, resume: str) -> int:
-    """After Ctrl-C: where the item is, and how to go on from there."""
-    import shlex
+class Stopped(KeyboardInterrupt):
+    """SIGTERM (`psf stop`, `kill`) or SIGHUP (the terminal closed). It ends a run in the same way as Ctrl-C."""
 
+    def __init__(self, signum: int):
+        super().__init__()
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def _stop_signals():
+    """While an agent may run, a signal that would end psf at once lets it stop the agent and give back the item first."""
+    def stop(signum, _):
+        for name in mine:       # a closing terminal sends more than one
+            signal.signal(name, signal.SIG_IGN)
+        raise Stopped(signum)
+
+    # Not one that is ignored: `nohup psf run` must go on. In a thread Python cannot set any.
+    mine = [n for n in (signal.SIGTERM, getattr(signal, "SIGHUP", None))
+            if n and threading.current_thread() is threading.main_thread() and signal.getsignal(n) is signal.SIG_DFL]
+    for name in mine:
+        signal.signal(name, stop)
+    try:
+        yield
+    finally:
+        for name in mine:
+            signal.signal(name, signal.SIG_DFL)
+
+
+def _stop_code(e: KeyboardInterrupt) -> int:
+    return 128 + getattr(e, "signum", signal.SIGINT)
+
+
+def _way_on(args, w, resume: str) -> str:
+    """The command that goes on with an item from where it is."""
     from .foreman import resumable
 
-    w = wf.fold(work_id)
-    paths = "".join(f" --{name} {shlex.quote(getattr(args, name))}" for name, default in (("factory", DEFAULT_FACTORY), ("ledger", DEFAULT_LEDGER))
-                    if getattr(args, name) != default)
     if resumable(w):
-        how = resume
-    elif w.state == "HANDOFF" or w.blocked_from == "HANDOFF":
-        how = f"psf{paths} handoff {work_id}"
-    elif w.state == "BLOCKED":
-        how = f"psf{paths} unblock {work_id}, and then {resume}"
-    else:
-        how = ""
+        return resume
+    if w.state == "HANDOFF" or w.blocked_from == "HANDOFF":
+        return f"psf{_paths(args)} handoff {w.id}"
+    return f"psf{_paths(args)} unblock {w.id}, and then {resume}" if w.state == "BLOCKED" else ""
+
+
+def _stopped(args, wf, work_id: str, resume: str, code: int = 130) -> int:
+    """After Ctrl-C or `psf stop`: where the item is, and how to go on from there."""
+    w = wf.fold(work_id)
+    how = _way_on(args, w, resume)
     print(f"stopped: {work_id} is {w.state}" + (f"\n  to go on: {how}" if how else ""), file=sys.stderr)
-    return 130
+    return code
 
 
 def _forget_git_variables() -> None:
@@ -524,10 +563,10 @@ def cmd_run(args) -> int:
     except subprocess.SubprocessError as e:
         print(f"run stopped: {_git_error(e)}\n  to go on once git works: {_printable(_resume_command(args, factory, foreman.work_id, git_flag))}", file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         if not foreman.work_id:
             raise
-        return _stopped(args, wf, foreman.work_id, _printable(_resume_command(args, factory, foreman.work_id, git_flag)))
+        return _stopped(args, wf, foreman.work_id, _printable(_resume_command(args, factory, foreman.work_id, git_flag)), _stop_code(e))
     ok, msg = log.verify_chain()
     work = result.work
     print(f"{work.id}  {work.state}  {work.goal}")
@@ -618,6 +657,43 @@ def cmd_cancel(args) -> int:
         return 5
     w = wf.transition(w, "CANCELLED", actor="owner", reason=args.reason or "cancelled by owner")
     print(f"{w.id}  {w.state}")
+    return 0
+
+
+def cmd_stop(args) -> int:
+    """End the psf that works on an item, with its agent. The item stays where it is, for `psf resume`."""
+    import os
+    import time
+
+    from .durability import Durability, owner_alive
+
+    _, _, wf = _load(args)
+    w = wf.fold(args.work_id)
+    durability = Durability(Path(args.ledger).with_name("durability.db"))
+    held = durability.lease(w.id)
+    if not held or owner_alive(held["owner"]) is False:
+        print(f"{w.id} is {w.state}; no psf works on it", file=sys.stderr)
+        return 2
+    pid, _, start = held["owner"].removeprefix("psf-").partition("@")
+    if not pid.isdigit() or not start:      # it may be the number of another program by now
+        print(f"{w.id}: psf cannot tell for sure which process works on it (lease of {held['owner']}); nothing was stopped", file=sys.stderr)
+        return 2
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        print(f"{w.id}: process {pid} belongs to another user; nothing was stopped", file=sys.stderr)
+        return 2
+    end = time.monotonic() + args.wait
+    while owner_alive(held["owner"]) is not False:
+        if time.monotonic() > end:
+            print(f"{w.id}: process {pid} was told to stop and has not ended after {args.wait:g} seconds", file=sys.stderr)
+            return 3
+        time.sleep(0.1)
+    w = wf.fold(w.id)
+    how = _way_on(args, w, f"psf{_paths(args)} resume {w.id}")
+    print(f"{w.id}  {w.state}  " + (f"stopped (process {pid})\n  to go on: {how}" if how else "its run had come to its end"))
     return 0
 
 
@@ -719,8 +795,8 @@ def cmd_resume(args) -> int:
     except subprocess.SubprocessError as e:
         print(f"{args.work_id}: {_git_error(e)}", file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
-        return _stopped(args, wf, args.work_id, "run the same command again")
+    except KeyboardInterrupt as e:
+        return _stopped(args, wf, args.work_id, "run the same command again", _stop_code(e))
     ok, msg = log.verify_chain()
     w = result.work
     print(f"{w.id}  {w.state}  {w.goal}")
@@ -1288,6 +1364,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", default="")
     s.set_defaults(func=cmd_cancel)
 
+    s = sub.add_parser("stop", help="stop the run of an item and its agent; `psf resume` goes on with it")
+    s.add_argument("work_id")
+    s.add_argument("--wait", type=float, default=20, help="seconds to wait until it has ended (default 20)")
+    s.set_defaults(func=cmd_stop)
+
     s = sub.add_parser("handoff", help="retry the handoff commit of a HANDOFF item (or one blocked by a failed commit), then finish it")
     s.add_argument("work_id")
     s.set_defaults(func=cmd_handoff)
@@ -1466,13 +1547,14 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(errors="replace")        # a terminal without a character shows "?"; the command goes on
     args = build_parser().parse_args(argv)
     try:
-        return args.func(args)
+        with _stop_signals() if args.func in (cmd_run, cmd_resume) else contextlib.nullcontext():
+            return args.func(args)
     except (FactoryError, GateError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 5
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         print("stopped", file=sys.stderr)
-        return 130
+        return _stop_code(e)
 
 
 if __name__ == "__main__":
