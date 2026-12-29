@@ -41,8 +41,7 @@ def staged_secrets(path: str | Path) -> list[str]:
     """Newly added staged files that look like secrets. Only additions count, so a
     file the project already tracks on purpose never blocks a commit. NUL-separated
     output keeps non-ASCII paths unquoted."""
-    out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"],
-                         cwd=str(path), capture_output=True, text=True, errors="replace").stdout
+    out = procs.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"], cwd=str(path)).stdout
     return [n for n in out.split("\0") if n and _looks_secret(n)]
 
 
@@ -83,7 +82,7 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
         return (f"{path} is not the worktree that psf made in {repo}: its .git was replaced, or the repo was copied. Nothing was changed. "
                 f"Look at what is in that folder, {then.replace('put the files back', 'put the files back without that .git')}")
     if not top or os.path.realpath(top) != os.path.realpath(path):      # git here would work on the repo around it
-        said = "" if top else subprocess.run(["git", "status"], cwd=str(path), capture_output=True, text=True, errors="replace").stderr.strip()[:400]
+        said = "" if top else procs.run(["git", "status"], cwd=str(path)).stderr.strip()[:400]
         return f"{path} is not a git worktree of its own: it has no .git that works{f' (git says: {said})' if said else ''}. Nothing was changed. Look at what is in that folder, {then}"
     try:
         mark = (Path(git("rev-parse", "--absolute-git-dir")) / "locked").read_text(errors="replace").strip()
@@ -246,12 +245,10 @@ class Workspace:
         if self.repo is not None and not self.is_temp:
             if worktree_problem(self.path, self.repo):
                 return ""       # git would show the changes of the repo around it
-            r = subprocess.run(["git", "diff", "--no-color", "HEAD"], cwd=str(self.path),
-                               capture_output=True, text=True, errors="replace")
+            r = procs.run(["git", "diff", "--no-color", "HEAD"], cwd=str(self.path))
             if r.stdout.strip():
                 return r.stdout
-            r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
-                               capture_output=True, text=True, errors="replace")
+            r = procs.run(["git", "status", "--porcelain"], cwd=str(self.path))
             return r.stdout
         files = sorted(p.name for p in self.path.rglob("*") if p.is_file())
         return clean_text("\n".join(f"?? {f}" for f in files))
@@ -262,8 +259,7 @@ class Workspace:
             return False
         if worktree_problem(self.path, self.repo):
             return True         # git cannot tell; keep it
-        r = subprocess.run(["git", "status", "--porcelain"], cwd=str(self.path),
-                           capture_output=True, text=True, errors="replace")
+        r = procs.run(["git", "status", "--porcelain"], cwd=str(self.path))
         return r.returncode != 0 or bool(r.stdout.strip())
 
     def commit(self, message: str) -> tuple[bool, str]:
@@ -279,11 +275,10 @@ class Workspace:
         problem = worktree_problem(self.path, self.repo, self.branch or "") or (self.branch and branch_problem(self.path, self.repo, self.branch))
         if problem:
             return False, problem
-        add = procs.run(["git", "add", "-A"], cwd=str(self.path))      # a stop lets git remove its lock
+        add = procs.run(["git", "add", "-A"], cwd=str(self.path))      # procs: a stop lets git remove its lock, also in `diff` and `status`
         if add.returncode != 0:
             return False, f"git add failed: {(add.stderr or add.stdout).strip()[-500:]}"
-        staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(self.path),
-                                capture_output=True, text=True, errors="replace")
+        staged = procs.run(["git", "diff", "--cached", "--quiet"], cwd=str(self.path))
         if staged.returncode == 0:
             return True, ""
         if staged.returncode != 1:

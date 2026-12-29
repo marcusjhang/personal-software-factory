@@ -40,7 +40,7 @@ _CONNECT_MARKERS = ("curl", "http", "connect", "smoke", "e2e", "integration",
 def run(ws: str | Path, command: str, *, env: dict | None = None, timeout: int = 600):
     e = {**os.environ, **(env or {})}
     try:
-        p = procs.run(shlex.split(command), cwd=str(ws), timeout=timeout, env=e, owner=owner_name())
+        p = procs.run(shlex.split(command), cwd=str(ws), timeout=timeout, env=e, owner=owner_name(), keep=True)
         return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
     except (OSError, subprocess.SubprocessError) as exc:  # noqa: BLE001
         return 127, f"error: {exc}"

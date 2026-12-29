@@ -240,6 +240,7 @@ def test_a_dead_psf_that_nobody_waited_for_is_dead():
 SHELL = "import subprocess, sys; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True); __import__('time').sleep(40)"
 W = f"{shlex.quote(sys.executable)} writer.py beats"
 ODD = {"a job of a tool shell that has ended": f"{W} & sleep 1",
+       "a job of a tool shell that ends at once": f"{W} &",
        "a tool shell that starts another on the way out": f"trap '{W} deaf; exit' TERM; echo 1 >> beats; while :; do sleep 0.1; done"}
 
 
@@ -325,3 +326,49 @@ def test_psf_stop_names_the_right_way_on(busy, capsys, monkeypatch):
     capsys.readouterr()
     assert main(["--ledger", ".psf/l.db", "stop", work_id]) == 0
     assert psf.wait() == -signal.SIGTERM and f"to go on: psf --ledger .psf/l.db handoff {work_id}" in capsys.readouterr().out
+
+
+def test_an_agent_that_says_it_failed_leaves_nobody(tmp_path):
+    """The harness died and the adapter reports it with exit code 0; or the agent ended well and left a job."""
+    (tmp_path / "writer.py").write_text(WRITER)
+    code = ("import json, subprocess, sys, time; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True, stdout=-3, stderr=-3); time.sleep(1); "
+            "print(json.dumps({'ok': False, 'output': {}, 'summary': 'claude died'}))")
+    got = SubprocessRunner([sys.executable, "-c", code, f"cd {shlex.quote(str(tmp_path))}; {W} &"], timeout=20).run(AgentTask("implement", "x"))
+    assert got.summary == "claude died" and quiet(tmp_path)
+
+
+def test_a_check_may_leave_a_server_for_the_next_one(tmp_path):
+    (tmp_path / "writer.py").write_text(WRITER)
+    rc, _ = verifygate.run(tmp_path, f"sh -c '{W} >/dev/null 2>&1 & sleep 1'", timeout=20)
+    assert rc == 0 and not quiet(tmp_path)
+    os.kill(int(beats(tmp_path)[0]), signal.SIGKILL)
+
+
+def test_the_number_of_an_agent_that_ended_may_be_used_again(monkeypatch):
+    tables = [{50: (1, 50, "S", "old")}, {}, {50: (1, 50, "S", "new")}]
+    monkeypatch.setattr(procs, "_table", lambda: tables.pop(0))
+    family = procs.Family(50)
+    assert [family.look() for _ in range(3)] == [[50], [], []]
+
+
+def test_a_stop_in_git_diff_leaves_no_lock(busy):
+    from psf.workspace import Workspace
+    subprocess.run("echo '*.big filter=slow' > .gitattributes; echo a > a.big; git add .gitattributes a.big; git commit -qm big; "
+                   "git config filter.slow.clean 'sleep 2; cat'", shell=True, check=True, cwd=busy)
+    ws = Workspace.create("W-lock", repo=busy, use_git=True)
+    os.utime(ws.path / "a.big", (1, 1))      # touched and not changed: then `git diff` updates the index
+    lock = busy / ".git/worktrees/W-lock/index.lock"
+
+    def stop_when_locked(*_):
+        if lock.exists():
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            raise KeyboardInterrupt
+    old = signal.signal(signal.SIGALRM, stop_when_locked)
+    signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            ws.diff()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert not lock.exists()
