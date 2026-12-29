@@ -517,7 +517,7 @@ def test_a_gh_that_cannot_start(two, capsys, monkeypatch):  # noqa: F811
 def test_a_missing_gh_says_where_the_work_is(two, capsys, monkeypatch):  # noqa: F811
     monkeypatch.setattr("psf.github.available", lambda: False)
     text = two(capsys)[2]
-    assert "`gh` not available" in text and "the work is on branch psf/W-" in text
+    assert "`gh` not available" in text and "its branch is psf/W-" in text
 
 
 def test_git_that_is_not_installed_or_does_not_trust_the_folder(git_repo, capsys, monkeypatch):  # noqa: F811

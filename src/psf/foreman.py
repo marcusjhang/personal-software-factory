@@ -436,11 +436,12 @@ def commit_handoff(wf, work: WorkItem, ws: Workspace, goal: str,
                                            "dirty_after": ws.dirty()},
                       actor="foreman", work_id=work.id)
         return work
-    msg = f"handoff commit failed: {detail} (worktree kept at {ws.path})"
+    kept = f" (worktree kept at {ws.path})" if ws.path.exists() else ""
+    msg = f"handoff commit failed: {detail}{kept}"
     if findings is not None:
         findings.append(msg)
     return wf.transition(work, "BLOCKED", actor="foreman",
-                         reason=f"handoff:commit_failed: {detail[:7000]} (worktree kept at {ws.path})")
+                         reason=f"handoff:commit_failed: {detail[:7000]}{kept}")
 
 
 def active_seconds(log, work_id: str) -> float:

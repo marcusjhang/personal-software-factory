@@ -61,13 +61,25 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
 
     then = (f"move it away, make the worktree again with {command('add', '-f', '-f', str(path), branch)}, put the files back, "
             f"and then run `psf handoff {path.name}`") if branch else "move it away, and run this again"
+
     def common(folder: Path) -> str:
         p = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(folder), capture_output=True, text=True, errors="surrogateescape")
         return os.path.realpath(folder / p.stdout.rstrip("\n")) if p.returncode == 0 else ""
 
+    def registered() -> bool:
+        """git keeps in each worktree's own git dir where that worktree is. The checkout of the user has no such file."""
+        own = Path(git("rev-parse", "--absolute-git-dir"))
+        try:
+            return os.path.samefile((own / (own / "gitdir").read_text(errors="surrogateescape").rstrip("\n")).parent, path)
+        except OSError:
+            return False
+
+    if not path.is_dir():
+        return f"the folder {path} is gone, and with it all work that was not committed; commits of the agent are still on psf/{path.name}. Start a new run"
     top = git("rev-parse", "--show-toplevel")
-    if top and common(path) != common(repo):        # an agent ran `git init` in it, for example
-        return (f"{path} is a git repo of its own, not a worktree of {repo}: its .git was replaced. Nothing was changed. "
+    if top and (common(path) != common(repo) or os.path.realpath(top) == os.path.realpath(path) and not registered()):
+        # an agent ran `git init` in it, or let .git name another checkout: git would work on the branch of that one
+        return (f"{path} is not the worktree that psf made in {repo}: its .git was replaced, or the repo was copied. Nothing was changed. "
                 f"Look at what is in that folder, {then.replace('put the files back', 'put the files back without that .git')}")
     if not top or os.path.realpath(top) != os.path.realpath(path):      # git here would work on the repo around it
         said = "" if top else subprocess.run(["git", "status"], cwd=str(path), capture_output=True, text=True, errors="replace").stderr.strip()[:400]
@@ -81,6 +93,26 @@ def worktree_problem(path: Path, repo: Path, branch: str = "") -> str:
                 f"If it stays so, look at what is in that folder: if no file is missing, take the mark away with {command('unlock', str(path))} "
                 f"and run this again; else {then}")
     return ""
+
+
+def branch_problem(path: Path, repo: Path, branch: str) -> str:
+    """Why the work in this worktree must not be committed or pushed now: an agent left the branch of the item, and it
+    would land on another one, maybe yours. Empty when it may."""
+    def git(*args: str) -> tuple[int, str]:
+        p = subprocess.run(["git", *args], cwd=str(path), capture_output=True, text=True, errors="surrogateescape")
+        return p.returncode, p.stdout.strip()
+
+    on = git("symbolic-ref", "-q", "HEAD")[1].removeprefix("refs/heads/")
+    if on == branch:
+        return ""
+    if git("rev-parse", "-q", "--verify", "HEAD")[0]:       # `git switch --orphan`: all files would count as deleted
+        then = f"nothing is checked out there now: save the new files elsewhere, switch to {branch}, put them back"
+    elif git("merge-base", "--is-ancestor", f"refs/heads/{branch}", "HEAD")[0] == 1:
+        then = f"{branch} has commits that are not in what is checked out now: bring them together by hand, switch to {branch}"
+    else:
+        then = f"if it is right, bring it back with `{shlex.join(['git', '-C', str(path), 'switch', '-C', branch])}`"
+    return (f"the worktree {path} is not on {branch} but on {on or 'no branch'}; the agent or a hook must have switched. "
+            f"Look at `{shlex.join(['git', '-C', str(path), 'log', '--oneline', '-5'])}` and at the files; {then}, and then run `psf handoff {path.name}`")
 
 
 def _delete(folder: Path) -> None:
@@ -243,7 +275,7 @@ class Workspace:
         """
         if self.is_temp or self.repo is None:
             return False, "not a git worktree"
-        problem = worktree_problem(self.path, self.repo, self.branch or "")
+        problem = worktree_problem(self.path, self.repo, self.branch or "") or (self.branch and branch_problem(self.path, self.repo, self.branch))
         if problem:
             return False, problem
         add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
@@ -259,6 +291,10 @@ class Workspace:
         if secrets:
             self._unstage()
             return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
+        def tip() -> str:
+            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{self.branch}" if self.branch else "HEAD"], cwd=str(self.path),
+                                  capture_output=True, text=True, errors="replace").stdout.strip()
+        before = tip()
         try:
             c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
                                capture_output=True, text=True, errors="replace", timeout=COMMIT_TIMEOUT_SECONDS)
@@ -268,8 +304,10 @@ class Workspace:
         if c.returncode != 0:
             self._unstage()
             return False, f"git commit failed: {(c.stderr or c.stdout).strip()[-500:]}"
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.path),
-                             capture_output=True, text=True, errors="replace").stdout.strip()
+        sha = tip()
+        if sha == before:
+            return False, ("a hook of the repo switched the branch, so the commit is on that one: "
+                           + (branch_problem(self.path, self.repo, self.branch or "") or f"look for it with `git -C {shlex.quote(str(self.path))} reflog`"))
         return True, sha
 
     def _unstage(self) -> None:

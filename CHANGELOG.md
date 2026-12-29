@@ -2,6 +2,18 @@
 
 What changed in psf and why. Newest first. Consumer projects get template changes with `psf upgrade`.
 
+## 0.4.18 — 2026-12-29
+
+### Fixed
+- `psf run --commit`, `--github` and `psf handoff` never commit or push on another branch than the one of the item. An agent that switched the branch in its worktree, or let
+  its `.git` name your checkout or another worktree, could make psf commit the work on your own branch, and `--github` push it. Now the item is BLOCKED, or
+  there is no draft PR, with what to look at and how to go on. When a hook of the repo switches the branch during the commit, psf says where the commit is.
+- `--github` pushes to the branch of the item also with `push.default=upstream`. Before, git could push the work to `main` on the remote.
+- An agent that deletes its whole worktree gets its item BLOCKED with that reason, not a traceback.
+- The way to go on after Ctrl-C names `--factory` and `--ledger` when the run had them.
+- `psf feedback opt-out` repairs a factory file with `feedback: off`.
+- `psf cancel` of an item in HANDOFF says that `psf handoff` finishes it.
+
 ## 0.4.17 — 2026-12-29
 
 ### Fixed
@@ -14,7 +26,8 @@ What changed in psf and why. Newest first. Consumer projects get template change
 - `psf feedback opt-in` and `opt-out` in a subfolder change the factory file of the repo.
 - `psf feedback`, `mode` and `harness` say what is wrong with a factory file that is YAML of another shape, such as `feedback:` with a list. An empty `feedback:`
   or `runnerOptions:` is filled in.
-- `feedback: off` in the factory file is an error that shows how to write it. Before, it counted as the default, `hint`.
+- `feedback:` or `runnerOptions:` that is not a mapping, such as `feedback: off`, is an error in every command that reads the factory file. Before, `feedback: off` counted as
+  the default, `hint`.
 - `psf cancel` of a BLOCKED item says to run `psf unblock` first, or `psf handoff` when its work is approved and only has to be saved.
 
 ## 0.4.16 — 2026-12-29

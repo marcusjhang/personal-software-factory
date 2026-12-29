@@ -229,8 +229,10 @@ SHAPES = [("feedback", ["feedback", "opt-out"]), ("feedback", ["feedback", "opt-
 
 
 @pytest.mark.parametrize("section, command", SHAPES)
-@pytest.mark.parametrize("value, code", [("\n  - x", 5), (" off", 5), ("", 0)])
+@pytest.mark.parametrize("value, code", [("\n  - x", 5), (" off", 0), ("", 0)])
 def test_a_section_of_another_shape(repo, capsys, section, command, value, code):  # noqa: F811
+    if value == " off" and "opt-in" in command:
+        code = 5        # it was meant as an opt-out: not undone without a word
     f = repo / "factory/factory.yml"
     lines, skip = [], False
     for line in f.read_text().splitlines():
