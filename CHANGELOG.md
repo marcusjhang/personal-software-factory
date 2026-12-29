@@ -9,16 +9,18 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Fixed
 - An agent never works on after its psf stopped waiting for it. Before, a build that ran into the timeout, or whose psf was killed, went on in the worktree, and the
-  next attempt or `psf resume` started a second agent next to it. Now it ends with all that it started, also after `kill -9` of psf or when only the adapter or the harness dies,
+  next attempt or `psf resume` started a second agent next to it. Now an agent that is stopped or fails ends with all that it started, also after `kill -9` of psf or when only the adapter or the harness dies,
   and `resume` waits for that. The same holds for the commands in `verify_command`. Limit on macOS: a
   background job that is one of the system's own programs, such as `/bin/sh`, can be missed when the shell that started it ends within half a second.
 - A stop while git works in the worktree lets git and its hooks end properly, so no `index.lock` is left behind.
+- When git fails in the check for secrets, psf does not commit. Before, that counted as no secrets.
 - `kill` of psf and closing its terminal end a run like Ctrl-C: the agent stops, the item is free at once, and psf says how to go on. The exit code is 143 or 129.
   `nohup psf run` still goes on.
 - A killed psf that its parent has not noticed yet no longer blocks `psf resume`.
 
 ### Changed
-- A server or other job that an agent leaves running ends when the agent ends. What a passing `verify_command` leaves running stays.
+- A server or other job that a failed agent or a failed `verify_command` leaves running ends with it. After a success it stays, as before, and so does every app that an agent opened with
+  `open`.
 - Agents and check commands get no terminal: one that asks a question there gets no answer instead of waiting for it.
 
 ## 0.4.18 — 2026-12-29

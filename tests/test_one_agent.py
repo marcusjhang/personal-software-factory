@@ -329,7 +329,7 @@ def test_psf_stop_names_the_right_way_on(busy, capsys, monkeypatch):
 
 
 def test_an_agent_that_says_it_failed_leaves_nobody(tmp_path):
-    """The harness died and the adapter reports it with exit code 0; or the agent ended well and left a job."""
+    """The harness died and the adapter reports it with exit code 0."""
     (tmp_path / "writer.py").write_text(WRITER)
     code = ("import json, subprocess, sys, time; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True, stdout=-3, stderr=-3); time.sleep(1); "
             "print(json.dumps({'ok': False, 'output': {}, 'summary': 'claude died'}))")
@@ -372,3 +372,58 @@ def test_a_stop_in_git_diff_leaves_no_lock(busy):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
     assert not lock.exists()
+
+
+def test_an_agent_that_succeeds_may_leave_a_server(tmp_path):
+    (tmp_path / "writer.py").write_text(WRITER)
+    code = "import json, subprocess, sys, time; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True); time.sleep(1); print(json.dumps({'ok': True, 'output': {}}))"
+    got = SubprocessRunner([sys.executable, "-c", code, f"cd {shlex.quote(str(tmp_path))}; {W} >/dev/null 2>&1 &"], timeout=20).run(AgentTask("implement", "x"))
+    alive = not quiet(tmp_path)
+    os.kill(int(beats(tmp_path)[0]), signal.SIGKILL)
+    assert got.ok and alive
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_an_app_that_the_agent_opened_is_not_the_agents(tmp_path):
+    """`open http://localhost:3000` starts the browser of the user when it was not running. Nobody may close that."""
+    (tmp_path / "writer.py").write_text(WRITER)
+    app = tmp_path / "Psf Test.app/Contents"
+    (app / "MacOS").mkdir(parents=True)
+    (app / "Info.plist").write_text('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>run</string><key>CFBundleIdentifier</key>'
+                                    f"<string>test.psf.p{os.getpid()}</string><key>LSUIElement</key><true/></dict></plist>")
+    (app / "MacOS/run").write_text(f"#!/bin/sh\ncd {shlex.quote(str(tmp_path))}\nexec {W}\n")      # python: its environment can be seen
+    (app / "MacOS/run").chmod(0o755)
+    p = subprocess.run(["open", "-g", "-n", str(app.parent)], capture_output=True, text=True)
+    if p.returncode:
+        pytest.skip("no apps can be opened here")
+    until(lambda: beats(tmp_path))
+    os.kill(int(beats(tmp_path)[0]), signal.SIGKILL)
+    (tmp_path / "beats").unlink()
+    code = "import subprocess, sys, time; subprocess.run(['open', '-g', '-n', sys.argv[1]], check=True); time.sleep(2); sys.exit(1)"
+    p = procs.run([sys.executable, "-c", code, str(app.parent)], timeout=20, owner=owner_name())
+    alive = not quiet(tmp_path)
+    for pid in set(beats(tmp_path)):
+        procs._signal([int(pid)], signal.SIGKILL)
+    assert p.returncode == 1 and alive, p.stderr
+
+
+def test_the_mark_in_the_terminal_of_an_app(monkeypatch):
+    """In the terminal of VS Code everything has the name of VS Code."""
+    lines = "\n".join([" 11 node x PSF_AGENT_MARK=m XPC_SERVICE_NAME=application.code.1.2 A=b", " 12 Browser PSF_AGENT_MARK=m XPC_SERVICE_NAME=application.web.3.4",
+                       " 13 node XPC_SERVICE_NAME=0 PSF_AGENT_MARK=m", " 14 node PSF_AGENT_MARK=other"])
+    monkeypatch.setattr(procs.os.path, "isdir", lambda _: False)
+    monkeypatch.setattr(procs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, lines, ""))
+    monkeypatch.setenv("XPC_SERVICE_NAME", "application.code.1.2")
+    assert procs._marked("m") == {11, 13}
+
+
+def test_no_commit_when_git_fails_in_the_check_for_secrets(busy, monkeypatch):
+    from psf.workspace import Workspace
+    ws = Workspace.create("W-secret", repo=busy, use_git=True)
+    (ws.path / ".env").write_text("KEY=1")
+    real = procs.run
+    monkeypatch.setattr(procs, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, -9, "", "") if "--name-only" in cmd else real(cmd, **k))
+    ok, why = ws.commit("x")
+    assert not ok and "check for secrets failed" in why
+    assert "KEY" not in subprocess.run(["git", "log", "-p", "psf/W-secret"], cwd=busy, capture_output=True, text=True).stdout
+    assert not subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=ws.path, capture_output=True, text=True).stdout

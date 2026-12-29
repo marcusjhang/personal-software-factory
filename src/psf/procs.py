@@ -11,12 +11,14 @@ This file is also the guard: `python procs.py <owner> <pid> <mark>`. It imports 
 from __future__ import annotations
 
 import os
+import re
 import select
 import signal
 import subprocess
 import sys
 import time
 import uuid
+from typing import Callable
 
 GRACE = 3.0         # seconds an agent gets to end by itself
 LOOK = 0.5         # seconds between two looks at what the agent has started
@@ -52,7 +54,15 @@ def _marked(mark: str) -> set[int]:
         p = subprocess.run(["ps", "-axEwwo", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return set()
-    return {int(line.split(None, 1)[0]) for line in p.stdout.splitlines() if f" {want}" in line and line.split(None, 1)[0].isdigit()}
+    found = set()
+    for line in p.stdout.splitlines():
+        if f" {want}" in line and line.split(None, 1)[0].isdigit():
+            # An app that the agent opened with `open` has the mark too, but it is the user's: launchd gave it a name of its own.
+            # So has what that app starts. A psf in the terminal of an app has such a name itself, and so have its agents.
+            app = re.findall(r" XPC_SERVICE_NAME=(application\.\S*)", line)
+            if not app or app[-1] == os.environ.get("XPC_SERVICE_NAME"):
+                found.add(int(line.split(None, 1)[0]))
+    return found
 
 
 class Family:
@@ -133,10 +143,10 @@ def _stop(proc: subprocess.Popen, guard: subprocess.Popen | None, mark: str) -> 
 
 
 def run(cmd: list[str], *, input: str | None = None, timeout: float | None = None, cwd: str | None = None,
-        env: dict | None = None, owner: str = "", keep: bool = False) -> subprocess.CompletedProcess:
+        env: dict | None = None, owner: str = "", keep: Callable[[str], bool] = lambda out: False) -> subprocess.CompletedProcess:
     """`subprocess.run` with captured text, but a timeout or a stop ends everything that `cmd` started.
-    With an `owner` (the lease owner name of this psf) it gets a group and a guard of its own, and all it started ends with it; `keep` leaves that alone
-    after a success, for a check that starts a server for the next one."""
+    With an `owner` (the lease owner name of this psf) it gets a group and a guard of its own, and all it started ends with it, unless it succeeded and
+    `keep` says so of its output: then a server that it left running stays."""
     mark = uuid.uuid4().hex if owner else ""
     if owner:
         env = {**(os.environ if env is None else env), MARK: mark}
@@ -152,7 +162,7 @@ def run(cmd: list[str], *, input: str | None = None, timeout: float | None = Non
             except OSError:
                 pass        # psf itself still stops the agent, unless it is killed
         out, err = proc.communicate(input, timeout=timeout)
-        over = proc.returncode == 0 and (keep or not owner)     # else it may have left others at work
+        over = proc.returncode == 0 and (not owner or keep(out))     # else it may have left others at work
         return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     finally:
         try:

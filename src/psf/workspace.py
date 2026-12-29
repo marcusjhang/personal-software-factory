@@ -41,8 +41,10 @@ def staged_secrets(path: str | Path) -> list[str]:
     """Newly added staged files that look like secrets. Only additions count, so a
     file the project already tracks on purpose never blocks a commit. NUL-separated
     output keeps non-ASCII paths unquoted."""
-    out = procs.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"], cwd=str(path)).stdout
-    return [n for n in out.split("\0") if n and _looks_secret(n)]
+    p = procs.run(["git", "diff", "--cached", "--name-only", "--diff-filter=A", "-z"], cwd=str(path))
+    if p.returncode != 0:       # no names is no answer
+        raise OSError(f"git diff: {p.stderr.strip()[-300:] or f'exit code {p.returncode}'}")
+    return [n for n in p.stdout.split("\0") if n and _looks_secret(n)]
 
 
 _SKIP_COPY = (".git", ".psf", "node_modules", ".venv", "venv", "__pycache__",
@@ -283,7 +285,11 @@ class Workspace:
             return True, ""
         if staged.returncode != 1:
             return False, f"git diff --cached failed: {staged.stderr.strip()[-500:]}"
-        secrets = staged_secrets(self.path)
+        try:
+            secrets = staged_secrets(self.path)
+        except OSError as e:
+            self._unstage()
+            return False, f"the check for secrets failed: {e}"
         if secrets:
             self._unstage()
             return False, "refusing to commit likely secrets (add them to .gitignore): " + ", ".join(secrets[:10])
@@ -306,7 +312,7 @@ class Workspace:
         return True, sha
 
     def _unstage(self) -> None:
-        subprocess.run(["git", "reset", "-q"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
+        procs.run(["git", "reset", "-q"], cwd=str(self.path))
 
     def cleanup(self, *, force: bool = False) -> bool:
         """Remove the workspace. A git worktree with uncommitted changes, or a branch
