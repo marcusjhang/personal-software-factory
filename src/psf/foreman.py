@@ -19,7 +19,7 @@ from .classifier import Classifier, build_classifier
 from .schema import Factory
 from .state import GateError, WorkItem, Workflow
 from .supervisor import SupervisorState, evidence_bundle, supervise_step
-from . import verifygate
+from . import procs, verifygate
 from .workspace import Workspace, worktree_problem
 
 LEASE_TTL_SECONDS = 3600
@@ -99,6 +99,9 @@ class Foreman:
         self._lease = None
         if self.durability is None:
             return
+        held = self.durability.lease(work_id) if take_dead else None
+        if held and owner_alive(held["owner"]) is False and not procs.wait_for_guards(held["owner"]):
+            raise GateError(f"the agent of the stopped run of {work_id} is still ending; try again in a minute")
         owner = owner_name()
         epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
         if epoch is None and take_dead:

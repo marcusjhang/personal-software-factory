@@ -125,6 +125,9 @@ psf run --commit --harness claude "your goal here"
 # and the same agent (another one: add --harness; your own --command must be given again).
 psf resume <id> --commit
 
+# Stop a run and its agent from another terminal; `psf resume <id>` goes on with it.
+psf stop <id>
+
 # opencode + DeepSeek (any opencode model)
 psf run --git --harness opencode --model deepseek/deepseek-v4-pro "your goal here"
 

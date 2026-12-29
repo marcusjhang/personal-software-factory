@@ -361,6 +361,7 @@ receipts; reads are observations with provenance, never authorization.
 | `psf log [work-id] [--json]` | Print the ledger (hash-verified). | 0 |
 | `psf approve <work-id> [--digest D]` | Record a spec/merge approval. | 0, 3 mismatch |
 | `psf cancel <work-id>` | Request cancellation. | 0 |
+| `psf stop <work-id>` | End the run of an item and its agent; the item stays, for `psf resume`. | 0 |
 | `psf bench [suite]` | Run the internal benchmark harness. | 0 pass, 1 regression |
 
 Global: `--repo PATH`, `--json`, `--verbose`, `--no-color`. All commands derive

@@ -355,8 +355,10 @@ def test_a_lock_that_a_person_put_on_the_worktree_is_no_obstacle(busy, capsys):
     assert main(["resume", work_id]) == 0
 
 
-def test_a_resume_while_the_git_of_a_closed_terminal_still_works(busy, capsys):
-    """The terminal closes in a slow checkout. git goes on, so an early resume waits for the person, and a later one works."""
+@pytest.mark.parametrize("how", ["killed", "closed"])
+def test_a_resume_after_a_stop_in_a_slow_checkout(busy, capsys, how):
+    """psf is killed: git goes on, so an early resume waits for the person, and a later one works. The terminal closes: psf stops
+    its git and clears up, so a resume works at once."""
     (busy / ".gitattributes").write_text("slow*.txt filter=slow\n")
     git("config", "filter.slow.smudge", "sleep 0.3; cat")
     for n in range(8):
@@ -370,14 +372,15 @@ def test_a_resume_while_the_git_of_a_closed_terminal_still_works(busy, capsys):
         if list(marks.glob("*/locked")) and list((busy / ".psf/worktrees").glob("*/.git")):
             break
         time.sleep(0.05)
-    os.killpg(work.pid, signal.SIGHUP)
+    work.kill() if how == "killed" else os.killpg(work.pid, signal.SIGHUP)
     work.wait()
     work_id = EventLog(busy / ".psf/factory.db").last().work_id
-    assert main(["resume", work_id]) == 2 and "git is still making the worktree" in capsys.readouterr().err
-    for _ in range(200):
-        if not list(marks.glob("*/locked")):
-            break
-        time.sleep(0.05)
+    if how == "killed":
+        assert main(["resume", work_id]) == 2 and "git is still making the worktree" in capsys.readouterr().err
+        for _ in range(200):
+            if not list(marks.glob("*/locked")):
+                break
+            time.sleep(0.05)
     assert main(["resume", work_id]) == 0
     assert git("ls-tree", "--name-only", f"psf/{work_id}").count("slow") == 8
     git("reset", "-q", "--soft", "HEAD~1")

@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import procs
 from .canonical import clean_text, digest, digest_bytes
+from .durability import owner_name
 
 
 @dataclass
@@ -87,6 +89,15 @@ class MockRunner:
         return AgentResult(False, {}, summary=f"unknown role {role}")
 
 
+def _answer(stdout: str) -> dict[str, Any] | None:
+    """The result in the last line of an agent; None when there is none."""
+    try:
+        data = clean_text(json.loads(stdout.strip().splitlines()[-1]))
+    except (ValueError, IndexError, RecursionError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("output") or {}, dict) else None
+
+
 class SubprocessRunner:
     """Bring-your-own-agent runner.
 
@@ -117,9 +128,9 @@ class SubprocessRunner:
         if not command:
             raise RuntimeError("subprocess runner has no command configured")
         try:
-            proc = subprocess.run(command, input=json.dumps(task.to_dict()),
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
-                                  env=self.env)
+            proc = procs.run(command, input=json.dumps(task.to_dict()), timeout=self.timeout, env=self.env, owner=owner_name(),
+                             # A failed answer may mean that the harness died and its tools are still at work.
+                             keep=lambda out: bool((_answer(out) or {}).get("ok")))
         except FileNotFoundError:
             return AgentResult(False, {}, summary=f"harness command not found: {command[0]}")
         except subprocess.TimeoutExpired:
@@ -128,11 +139,8 @@ class SubprocessRunner:
             return AgentResult(False, {}, summary=f"harness failed to start: {e}")
         if proc.returncode != 0:
             return AgentResult(False, {"returncode": proc.returncode}, summary=proc.stderr.strip()[-2000:] or f"exit code {proc.returncode}, no message")
-        try:
-            data = clean_text(json.loads(proc.stdout.strip().splitlines()[-1]))
-        except (ValueError, IndexError, RecursionError):
-            data = None
-        if not isinstance(data, dict) or not isinstance(data.get("output") or {}, dict):
+        data = _answer(proc.stdout)
+        if data is None:
             return AgentResult(False, {"raw": proc.stdout[:2000]}, summary="unparseable agent output")
         return AgentResult(
             ok=bool(data.get("ok", False)),
