@@ -667,7 +667,7 @@ def cmd_stop(args) -> int:
 
     from .durability import Durability, owner_alive
 
-    _, _, wf = _load(args)
+    _, log, wf = _load(args)
     w = wf.fold(args.work_id)
     durability = Durability(Path(args.ledger).with_name("durability.db"))
     held = durability.lease(w.id)
@@ -680,6 +680,7 @@ def cmd_stop(args) -> int:
         return 2
     try:
         os.kill(int(pid), signal.SIGTERM)
+        os.kill(int(pid), signal.SIGCONT)       # a run that Ctrl-Z suspended gets the first one only when it goes on
     except ProcessLookupError:
         pass
     except PermissionError:
@@ -687,12 +688,14 @@ def cmd_stop(args) -> int:
         return 2
     end = time.monotonic() + args.wait
     while owner_alive(held["owner"]) is not False:
-        if time.monotonic() > end:
+        if not time.monotonic() < end:
             print(f"{w.id}: process {pid} was told to stop and has not ended after {args.wait:g} seconds", file=sys.stderr)
             return 3
         time.sleep(0.1)
     w = wf.fold(w.id)
-    how = _way_on(args, w, f"psf{_paths(args)} resume {w.id}")
+    used = next((e.payload for e in reversed(log.for_work(w.id)) if e.type == "AgentChosen"), {})
+    own = " --command \"<the command of the run>\"" if used.get("command_digest") else ""
+    how = _way_on(args, w, f"psf{_paths(args)} resume {w.id}{own}")
     print(f"{w.id}  {w.state}  " + (f"stopped (process {pid})\n  to go on: {how}" if how else "its run had come to its end"))
     return 0
 

@@ -212,8 +212,9 @@ def test_a_normal_end_is_as_before(tmp_path):
 def test_without_ps_the_group_is_still_stopped(tmp_path, monkeypatch):
     (tmp_path / "writer.py").write_text(WRITER)
     monkeypatch.setattr(procs, "_table", lambda: None)
+    monkeypatch.setattr(procs.sys, "executable", "/no/such/python")     # the guard is a program of its own
     with pytest.raises(subprocess.TimeoutExpired):
-        procs.run(["sh", "-c", f"{shlex.quote(sys.executable)} writer.py beats; true"], cwd=str(tmp_path), timeout=2, owner="psf-1")
+        procs.run(["sh", "-c", f"{W}; true"], cwd=str(tmp_path), timeout=2, owner="psf-1")
     assert quiet(tmp_path)
 
 
@@ -235,15 +236,83 @@ def test_a_dead_psf_that_nobody_waited_for_is_dead():
     p.wait()
 
 
-def test_a_second_ctrl_c_leaves_the_rest_to_the_guard(tmp_path, monkeypatch):
-    (tmp_path / "writer.py").write_text(WRITER)
+# What an agent's tools can do: (how it is started, from `python -c` in the folder of the test).
+SHELL = "import subprocess, sys; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True); __import__('time').sleep(40)"
+W = f"{shlex.quote(sys.executable)} writer.py beats"
+ODD = {"a job of a tool shell that has ended": f"{W} & sleep 1",
+       "a tool shell that starts another on the way out": f"trap '{W} deaf; exit' TERM; echo 1 >> beats; while :; do sleep 0.1; done"}
 
-    def cut_short(pid):
-        raise KeyboardInterrupt
-    monkeypatch.setattr(procs, "stop_tree", cut_short)
-    with pytest.raises(KeyboardInterrupt):
-        procs.run([sys.executable, "writer.py", "beats"], cwd=str(tmp_path), timeout=2, owner=owner_name())
-    until(lambda: quiet(tmp_path))
+
+@pytest.mark.parametrize("odd", ODD)
+@pytest.mark.parametrize("end", ["timeout", "killed psf"])
+def test_what_the_tools_of_an_agent_leave_ends_too(tmp_path, odd, end):
+    (tmp_path / "writer.py").write_text(WRITER)
+    call = f"from psf import procs; procs.run({[sys.executable, '-c', SHELL, ODD[odd]]!r}, timeout={2.5 if end == 'timeout' else 40}, owner='psf-1@x')"
+    psf = subprocess.Popen([sys.executable, "-c", call], cwd=tmp_path, stderr=subprocess.DEVNULL)
+    if end == "killed psf":
+        time.sleep(2.5)
+        psf.kill()
+    psf.wait(timeout=30)
+    assert procs.wait_for_guards("psf-1@x")
+    assert quiet(tmp_path)
+
+
+def test_an_adapter_that_dies_takes_its_agent_along(tmp_path):
+    """Killed for want of memory, say: psf starts the next attempt at once."""
+    (tmp_path / "writer.py").write_text(WRITER)
+    code = "import subprocess, sys, time, os; subprocess.Popen([sys.executable, 'writer.py', 'beats', 'own']); time.sleep(1); os.kill(os.getpid(), 9)"
+    # Its output is not the pipe of psf, as when an agent starts a server.
+    p = procs.run([sys.executable, "-c", code.replace("'own'])", "'own'], stdout=-3, stderr=-3)")], cwd=str(tmp_path), timeout=20, owner=owner_name())
+    assert p.returncode == -9 and quiet(tmp_path)
+
+
+def test_a_second_ctrl_c_means_hurry(tmp_path, monkeypatch):
+    (tmp_path / "writer.py").write_text(WRITER)
+    monkeypatch.setattr(procs, "GRACE", 30)
+    old = signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    signal.setitimer(signal.ITIMER_REAL, 1, 0.3)
+    begin = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            procs.run([sys.executable, "writer.py", "beats", "deaf"], cwd=str(tmp_path), timeout=20, owner=owner_name())
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert time.monotonic() - begin < 2.9 and quiet(tmp_path)      # the guard alone would have waited 3 seconds more
+
+
+def test_a_guard_that_cannot_start_is_no_obstacle(tmp_path, monkeypatch):
+    (tmp_path / "writer.py").write_text(WRITER)
+    monkeypatch.setattr(procs.sys, "executable", "/no/such/python")
+    with pytest.raises(subprocess.TimeoutExpired):
+        procs.run(["sh", "-c", f"{W}; true"], cwd=str(tmp_path), timeout=2, owner="psf-1")
+    assert quiet(tmp_path)
+
+
+def test_psf_stop_ends_a_suspended_run(busy, capsys):
+    work = start(busy)
+    until(lambda: beats(busy))
+    work.send_signal(signal.SIGSTOP)
+    assert main(["stop", item(busy).id]) == 0
+    out = capsys.readouterr().out
+    assert '--command "<the command of the run>"' in out       # resume cannot know it
+    work.communicate(timeout=5)
+    assert quiet(busy)
+
+
+def test_a_stop_in_the_commit_leaves_no_lock_and_no_hook(busy, capsys):
+    """git is stopped politely, so it removes its lock and `psf handoff` works at once."""
+    (busy / ".gitattributes").write_text("artifact.txt filter=slow\n")
+    subprocess.run("git add .gitattributes && git commit -qm slow && git config filter.slow.clean 'touch ../../../adding; sleep 2; cat'", shell=True, check=True, cwd=busy)
+    work = start(busy, "run", "x", "--no-ask", "--commit", "--runner", "mock")
+    until((busy / "adding").exists)
+    # `git diff` runs the filter too, so wait for the lock of `git add`
+    until(lambda: list((busy / ".git/worktrees").glob("*/index.lock")))
+    work.terminate()
+    _, err = work.communicate(timeout=20)
+    assert work.returncode == 143 and "handoff" in err and not list((busy / ".git/worktrees").glob("*/index.lock"))
+    subprocess.run(["git", "config", "filter.slow.clean", "cat"], check=True, cwd=busy)
+    assert main(["handoff", item(busy).id]) == 0
 
 
 def test_psf_stop_names_the_right_way_on(busy, capsys, monkeypatch):

@@ -9,8 +9,10 @@ What changed in psf and why. Newest first. Consumer projects get template change
 
 ### Fixed
 - An agent never works on after its psf stopped waiting for it. Before, a build that ran into the timeout, or whose psf was killed, went on in the worktree, and the
-  next attempt or `psf resume` started a second agent next to it. Now everything that the agent started ends with it, also after `kill -9` of psf, and `resume` waits for that.
-  The same holds for the commands in `verify_command`.
+  next attempt or `psf resume` started a second agent next to it. Now it ends with all that psf saw it start, also after `kill -9` of psf or when only the adapter dies,
+  and `resume` waits for that. The same holds for the commands in `verify_command`. Limits: a job that leaves its parent and its group within a quarter of a second
+  can be missed, and what an agent leaves running when it ends normally is left alone.
+- A stop during the handoff commit lets git and its hooks end properly, so no `index.lock` is left behind.
 - `kill` of psf and closing its terminal end a run like Ctrl-C: the agent stops, the item is free at once, and psf says how to go on. The exit code is 143 or 129.
   `nohup psf run` still goes on.
 - A killed psf that its parent has not noticed yet no longer blocks `psf resume`.

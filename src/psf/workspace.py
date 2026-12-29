@@ -19,6 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import procs
 from .canonical import clean_text
 from .state import GateError
 
@@ -278,7 +279,7 @@ class Workspace:
         problem = worktree_problem(self.path, self.repo, self.branch or "") or (self.branch and branch_problem(self.path, self.repo, self.branch))
         if problem:
             return False, problem
-        add = subprocess.run(["git", "add", "-A"], cwd=str(self.path), capture_output=True, text=True, errors="replace")
+        add = procs.run(["git", "add", "-A"], cwd=str(self.path))      # a stop lets git remove its lock
         if add.returncode != 0:
             return False, f"git add failed: {(add.stderr or add.stdout).strip()[-500:]}"
         staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(self.path),
@@ -296,8 +297,7 @@ class Workspace:
                                   capture_output=True, text=True, errors="replace").stdout.strip()
         before = tip()
         try:
-            c = subprocess.run(["git", "commit", "-m", message], cwd=str(self.path),
-                               capture_output=True, text=True, errors="replace", timeout=COMMIT_TIMEOUT_SECONDS)
+            c = procs.run(["git", "commit", "-m", message], cwd=str(self.path), timeout=COMMIT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             self._unstage()
             return False, f"git commit timed out after {COMMIT_TIMEOUT_SECONDS}s (a hook hung?)"

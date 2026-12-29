@@ -1,7 +1,8 @@
 """One process group per agent or check. When psf stops waiting for it, for whatever reason, all of it stops.
 
-A guard process holds the read end of a pipe from psf. When psf is gone the pipe closes, also after `kill -9`, and the guard
-stops the agent. So an agent never works on alone in a worktree that the next attempt or `psf resume` uses.
+A guard process watches what the agent starts and holds the read end of a pipe from psf. When psf wants the agent to stop, or is
+gone (the pipe closes also after `kill -9`), the guard stops all of it. So an agent never works on alone in a worktree that the next
+attempt or `psf resume` uses. Limit: a process that leaves its parent and its group within LOOK seconds is never seen.
 
 This file is also the guard: `python procs.py <owner> <pid>`. It imports only the standard library.
 """
@@ -9,12 +10,14 @@ This file is also the guard: `python procs.py <owner> <pid>`. It imports only th
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess
 import sys
 import time
 
 GRACE = 3.0         # seconds an agent gets to end by itself
+LOOK = 0.25         # seconds between two looks at what the agent has started
 
 
 def _table() -> dict[int, tuple[int, int, str, str]] | None:
@@ -27,14 +30,53 @@ def _table() -> dict[int, tuple[int, int, str, str]] | None:
     return {int(r[0]): (int(r[1]), int(r[2]), r[3], r[4]) for r in rows if len(r) == 5} or None
 
 
-def _family(root: int, table: dict) -> dict[int, str]:
-    """pid -> start time of `root`, its descendants (also those with a group of their own) and its group. No zombies."""
-    found = {pid for pid, row in table.items() if pid == root or row[1] == root}
-    more = found
-    while more:
-        more = {pid for pid, row in table.items() if row[0] in more} - found
-        found |= more
-    return {pid: table[pid][3] for pid in found if not table[pid][2].startswith("Z")}
+class Family:
+    """A process and all it started, as far as it was seen: also what has left its parent, or has a group of its own."""
+
+    def __init__(self, root: int):
+        self.root = root
+        self.pids: dict[int, str] = {}      # pid -> start time, so that a reused pid is never taken for it
+        self.groups = {root}
+        self.works = True       # `ps` does
+
+    def look(self) -> list[int]:
+        """Who is alive now."""
+        table = _table()
+        self.works = table is not None
+        if table is None:
+            return []
+        if not self.pids and self.root in table:
+            self.pids[self.root] = table[self.root][3]
+        found = {pid for pid, start in self.pids.items() if pid in table and table[pid][3] == start}
+        more = found | {pid for pid, row in table.items() if row[1] in self.groups}
+        while more:
+            found |= more
+            groups = {table[pid][1] for pid in found} - {os.getpgrp()}      # not the group that this process shares with it
+            more = {pid for pid, row in table.items() if row[0] in found or row[1] in groups} - found - {os.getpid()}
+        self.pids = {pid: table[pid][3] for pid in found}
+        self.groups = {table[pid][1] for pid in found} - {os.getpgrp()}      # an empty group is forgotten: its number may be used again
+        return [pid for pid in found if not table[pid][2].startswith("Z")]
+
+    def stop(self, hurry=lambda: False) -> None:
+        """First politely; after GRACE seconds, or at once in a hurry or when it is interrupted, by force."""
+        try:
+            told: set[int] = set()
+            end = time.monotonic() + GRACE
+            while (alive := self.look()) and time.monotonic() < end and not hurry():
+                _signal(set(alive) - told, signal.SIGTERM)
+                told |= set(alive)
+                time.sleep(0.05)
+        finally:
+            end = time.monotonic() + GRACE
+            while (alive := self.look()) and time.monotonic() < end:        # again: one may have started another just before
+                _signal(alive, signal.SIGKILL)
+                time.sleep(0.02)
+            if not self.works:
+                try:
+                    whole = os.getpgid(self.root) == self.root
+                    (os.killpg if whole else os.kill)(self.root, signal.SIGKILL)
+                except OSError:
+                    pass
 
 
 def _signal(pids, sig: int) -> None:
@@ -45,30 +87,22 @@ def _signal(pids, sig: int) -> None:
             pass
 
 
-def stop_tree(root: int) -> None:
-    """End `root` and all it started: first politely, and after GRACE seconds, or when psf is told to hurry, by force."""
-    table = _table()
-    if table is None:
-        try:
-            whole = os.getpgid(root) == root
-            (os.killpg if whole else os.kill)(root, signal.SIGKILL)
-        except OSError:
-            pass
-        return
-    family = _family(root, table)
-    try:
-        _signal(family, signal.SIGTERM)
-        end = time.monotonic() + GRACE
-        while time.monotonic() < end:
-            now = _table() or {}
-            family.update(_family(root, now))        # what it started since
-            if not any(pid in now and now[pid][3] == start and not now[pid][2].startswith("Z") for pid, start in family.items()):
-                return
-            time.sleep(0.05)
-    finally:
-        now = _table() or {}
-        family.update(_family(root, now))
-        _signal([pid for pid, start in family.items() if pid in now and now[pid][3] == start], signal.SIGKILL)
+def _stop(proc: subprocess.Popen, guard: subprocess.Popen | None) -> None:
+    """Stop `proc` with all it started. The guard has seen most of it. A Ctrl-C while it works means: hurry."""
+    again = None
+    if guard:
+        end = time.monotonic() + GRACE * 4
+        guard.stdin.close()
+        while guard.poll() is None and time.monotonic() < end:
+            try:
+                time.sleep(0.02)
+            except KeyboardInterrupt as e:
+                again = e
+                guard.terminate()
+    if guard is None or guard.returncode != 0:
+        Family(proc.pid).stop()
+    if again:
+        raise again
 
 
 def run(cmd: list[str], *, input: str | None = None, timeout: float | None = None, cwd: str | None = None,
@@ -87,25 +121,24 @@ def run(cmd: list[str], *, input: str | None = None, timeout: float | None = Non
             except OSError:
                 pass        # psf itself still stops the agent, unless it is killed
         out, err = proc.communicate(input, timeout=timeout)
-        over = True
+        over = proc.returncode == 0     # a program that failed or was killed may have left others at work
         return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
-    except BaseException:
-        stop_tree(proc.pid)
-        over = True
-        raise
     finally:
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            try:
-                if pipe:
-                    pipe.close()
-            except OSError:
-                pass
-        if guard:
-            try:
-                guard.communicate(b"done" if over else b"", timeout=GRACE * 3)      # not over: a second Ctrl-C cut the stop short
-            except (OSError, subprocess.SubprocessError):
-                pass
-        if proc.returncode is None:
+        try:
+            if not over:
+                _stop(proc, guard)
+            elif guard:
+                try:
+                    guard.communicate(b"done", timeout=GRACE)
+                except (OSError, subprocess.SubprocessError):
+                    guard.kill()
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if pipe:
+                        pipe.close()
+                except OSError:
+                    pass
             try:
                 proc.wait(timeout=GRACE)
             except subprocess.SubprocessError:
@@ -127,6 +160,17 @@ def wait_for_guards(owner: str, timeout: float = GRACE * 4) -> bool:
         time.sleep(0.1)
 
 
+def guard(root: int) -> None:
+    hurry = []
+    signal.signal(signal.SIGTERM, lambda *_: hurry.append(1))
+    family = Family(root)
+    while True:
+        family.look()
+        if select.select([0], [], [], LOOK)[0]:
+            break
+    if os.read(0, 9) != b"done":
+        family.stop(lambda: bool(hurry))
+
+
 if __name__ == "__main__":
-    if sys.stdin.buffer.read() != b"done":
-        stop_tree(int(sys.argv[2]))
+    guard(int(sys.argv[2]))
