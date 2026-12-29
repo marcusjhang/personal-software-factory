@@ -2,26 +2,25 @@
 
 A guard process watches what the agent starts and holds the read end of a pipe from psf. When psf wants the agent to stop, or is
 gone (the pipe closes also after `kill -9`), the guard stops all of it. So an agent never works on alone in a worktree that the next
-attempt or `psf resume` uses. A job that leaves its parent and its group between two looks is found by a mark in its environment. Limit:
-macOS hides the environment of its own programs (`/bin/sleep`, `/bin/sh`), so such a job of one of those is missed.
+attempt or `psf resume` uses. Limit: a background
+job whose shell ends before the guard has looked (LOOK) is missed. A mark in its environment would find it, but also an app of the user
+that the agent opened, with all that was started from there; never end what may be the user's.
 
-This file is also the guard: `python procs.py <owner> <pid> <mark>`. It imports only the standard library.
+This file is also the guard: `python procs.py <owner> <pid>`. It imports only the standard library.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import select
 import signal
 import subprocess
 import sys
 import time
-import uuid
 from typing import Callable
 
 GRACE = 3.0         # seconds an agent gets to end by itself
-LOOK = 0.5         # seconds between two looks at what the agent has started
+LOOK = 0.25         # seconds between two looks at what the agent has started
 
 
 def _table() -> dict[int, tuple[int, int, str, str]] | None:
@@ -34,49 +33,17 @@ def _table() -> dict[int, tuple[int, int, str, str]] | None:
     return {int(r[0]): (int(r[1]), int(r[2]), r[3], r[4]) for r in rows if len(r) == 5} or None
 
 
-MARK = "PSF_AGENT_MARK"
-
-
-def _marked(mark: str) -> set[int]:
-    """Who has the mark in its environment, which every program gets from the one that started it."""
-    want = f"{MARK}={mark}"
-    if os.path.isdir("/proc/self"):
-        found = set()
-        for name in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{name}/environ", "rb") as f:
-                    if want.encode() in f.read().split(b"\0"):
-                        found.add(int(name))
-            except OSError:
-                pass
-        return found
-    try:
-        p = subprocess.run(["ps", "-axEwwo", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    found = set()
-    for line in p.stdout.splitlines():
-        if f" {want}" in line and line.split(None, 1)[0].isdigit():
-            # An app that the agent opened with `open` has the mark too, but it is the user's: launchd gave it a name of its own.
-            # So has what that app starts. A psf in the terminal of an app has such a name itself, and so have its agents.
-            app = re.findall(r" XPC_SERVICE_NAME=(application\.\S*)", line)
-            if not app or app[-1] == os.environ.get("XPC_SERVICE_NAME"):
-                found.add(int(line.split(None, 1)[0]))
-    return found
-
-
 class Family:
     """A process and all it started, as far as it was seen: also what has left its parent, or has a group of its own."""
 
-    def __init__(self, root: int, mark: str = ""):
-        self.root, self.mark, self.new = root, mark, True
+    def __init__(self, root: int):
+        self.root, self.new = root, True
         self.pids: dict[int, str] = {}      # pid -> start time, so that a reused pid is never taken for it
         self.groups = {root}
         self.works = True       # `ps` does
 
-    def look(self, deep: bool = False) -> list[int]:
-        """Who is alive now. `deep` also searches by the mark, which costs more."""
-        marked = _marked(self.mark) if deep and self.mark else set()
+    def look(self) -> list[int]:
+        """Who is alive now."""
         table = _table()
         self.works = table is not None
         if table is None:
@@ -85,7 +52,7 @@ class Family:
             self.pids[self.root] = table[self.root][3]
         self.new = False        # later its number may be another program
         found = {pid for pid, start in self.pids.items() if pid in table and table[pid][3] == start}
-        more = found | {pid for pid, row in table.items() if row[1] in self.groups} | (marked & set(table)) - {os.getpid()}
+        more = found | {pid for pid, row in table.items() if row[1] in self.groups}
         while more:
             found |= more
             groups = {table[pid][1] for pid in found} - {os.getpgrp()}      # not the group that this process shares with it
@@ -99,13 +66,13 @@ class Family:
         try:
             told: set[int] = set()
             end = time.monotonic() + GRACE
-            while (alive := self.look(True)) and time.monotonic() < end and not hurry():
+            while (alive := self.look()) and time.monotonic() < end and not hurry():
                 _signal(set(alive) - told, signal.SIGTERM)
                 told |= set(alive)
                 time.sleep(0.05)
         finally:
             end = time.monotonic() + GRACE
-            while (alive := self.look(True)) and time.monotonic() < end:        # again: one may have started another just before
+            while (alive := self.look()) and time.monotonic() < end:        # again: one may have started another just before
                 _signal(alive, signal.SIGKILL)
                 time.sleep(0.02)
             if not self.works:
@@ -124,7 +91,7 @@ def _signal(pids, sig: int) -> None:
             pass
 
 
-def _stop(proc: subprocess.Popen, guard: subprocess.Popen | None, mark: str) -> None:
+def _stop(proc: subprocess.Popen, guard: subprocess.Popen | None) -> None:
     """Stop `proc` with all it started. The guard has seen most of it. A Ctrl-C while it works means: hurry."""
     again = None
     if guard:
@@ -137,7 +104,7 @@ def _stop(proc: subprocess.Popen, guard: subprocess.Popen | None, mark: str) -> 
                 again = e
                 guard.terminate()
     if guard is None or guard.returncode != 0:
-        Family(proc.pid, mark).stop()
+        Family(proc.pid).stop()
     if again:
         raise again
 
@@ -147,9 +114,6 @@ def run(cmd: list[str], *, input: str | None = None, timeout: float | None = Non
     """`subprocess.run` with captured text, but a timeout or a stop ends everything that `cmd` started.
     With an `owner` (the lease owner name of this psf) it gets a group and a guard of its own, and all it started ends with it, unless it succeeded and
     `keep` says so of its output: then a server that it left running stays."""
-    mark = uuid.uuid4().hex if owner else ""
-    if owner:
-        env = {**(os.environ if env is None else env), MARK: mark}
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", cwd=cwd, env=env,
                             start_new_session=bool(owner))
@@ -157,7 +121,7 @@ def run(cmd: list[str], *, input: str | None = None, timeout: float | None = Non
     try:
         if owner:
             try:
-                guard = subprocess.Popen([sys.executable, "-I", "-S", os.path.abspath(__file__), owner, str(proc.pid), mark], stdin=subprocess.PIPE,
+                guard = subprocess.Popen([sys.executable, "-I", "-S", os.path.abspath(__file__), owner, str(proc.pid)], stdin=subprocess.PIPE,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             except OSError:
                 pass        # psf itself still stops the agent, unless it is killed
@@ -167,7 +131,7 @@ def run(cmd: list[str], *, input: str | None = None, timeout: float | None = Non
     finally:
         try:
             if not over:
-                _stop(proc, guard, mark)
+                _stop(proc, guard)
             elif guard:
                 try:
                     guard.communicate(b"done", timeout=GRACE)
@@ -201,10 +165,10 @@ def wait_for_guards(owner: str, timeout: float = GRACE * 4) -> bool:
         time.sleep(0.1)
 
 
-def guard(root: int, mark: str) -> None:
+def guard(root: int) -> None:
     hurry = []
     signal.signal(signal.SIGTERM, lambda *_: hurry.append(1))
-    family = Family(root, mark)
+    family = Family(root)
     while True:
         family.look()
         if select.select([0], [], [], LOOK)[0]:
@@ -214,4 +178,4 @@ def guard(root: int, mark: str) -> None:
 
 
 if __name__ == "__main__":
-    guard(int(sys.argv[2]), sys.argv[3])
+    guard(int(sys.argv[2]))

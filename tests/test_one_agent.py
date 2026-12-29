@@ -182,7 +182,8 @@ def test_psf_stop_never_signals_a_process_it_is_not_sure_of(busy, capsys):
         other.kill()
 
 
-def test_a_resume_waits_for_an_agent_that_is_still_ending(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ttl", [60, -1])        # the lease of a long step may have run out
+def test_a_resume_waits_for_an_agent_that_is_still_ending(tmp_path, monkeypatch, ttl):
     from psf.schema import load
     monkeypatch.chdir(tmp_path)
     assert main(["init"]) == 0
@@ -192,7 +193,7 @@ def test_a_resume_waits_for_an_agent_that_is_still_ending(tmp_path, monkeypatch)
     gone = subprocess.Popen(["true"])
     owner = owner_name(gone.pid)
     gone.wait()
-    epoch = d.claim(w.id, owner, 60)
+    epoch = d.claim(w.id, owner, ttl)
     monkeypatch.setattr(procs, "wait_for_guards", lambda owner: False)
     with pytest.raises(GateError, match="still ending"):
         f._acquire(w.id, take_dead=True)
@@ -240,7 +241,6 @@ def test_a_dead_psf_that_nobody_waited_for_is_dead():
 SHELL = "import subprocess, sys; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True); __import__('time').sleep(40)"
 W = f"{shlex.quote(sys.executable)} writer.py beats"
 ODD = {"a job of a tool shell that has ended": f"{W} & sleep 1",
-       "a job of a tool shell that ends at once": f"{W} &",
        "a tool shell that starts another on the way out": f"trap '{W} deaf; exit' TERM; echo 1 >> beats; while :; do sleep 0.1; done"}
 
 
@@ -333,7 +333,7 @@ def test_an_agent_that_says_it_failed_leaves_nobody(tmp_path):
     (tmp_path / "writer.py").write_text(WRITER)
     code = ("import json, subprocess, sys, time; subprocess.run(['sh', '-c', sys.argv[1]], start_new_session=True, stdout=-3, stderr=-3); time.sleep(1); "
             "print(json.dumps({'ok': False, 'output': {}, 'summary': 'claude died'}))")
-    got = SubprocessRunner([sys.executable, "-c", code, f"cd {shlex.quote(str(tmp_path))}; {W} &"], timeout=20).run(AgentTask("implement", "x"))
+    got = SubprocessRunner([sys.executable, "-c", code, f"cd {shlex.quote(str(tmp_path))}; {W} & sleep 0.7"], timeout=20).run(AgentTask("implement", "x"))
     assert got.summary == "claude died" and quiet(tmp_path)
 
 
@@ -391,7 +391,7 @@ def test_an_app_that_the_agent_opened_is_not_the_agents(tmp_path):
     (app / "MacOS").mkdir(parents=True)
     (app / "Info.plist").write_text('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>run</string><key>CFBundleIdentifier</key>'
                                     f"<string>test.psf.p{os.getpid()}</string><key>LSUIElement</key><true/></dict></plist>")
-    (app / "MacOS/run").write_text(f"#!/bin/sh\ncd {shlex.quote(str(tmp_path))}\nexec {W}\n")      # python: its environment can be seen
+    (app / "MacOS/run").write_text(f"#!/bin/sh\ncd {shlex.quote(str(tmp_path))}\nsleep 30 &\nexec {W}\n")      # with a child, as real apps have
     (app / "MacOS/run").chmod(0o755)
     p = subprocess.run(["open", "-g", "-n", str(app.parent)], capture_output=True, text=True)
     if p.returncode:
@@ -405,16 +405,6 @@ def test_an_app_that_the_agent_opened_is_not_the_agents(tmp_path):
     for pid in set(beats(tmp_path)):
         procs._signal([int(pid)], signal.SIGKILL)
     assert p.returncode == 1 and alive, p.stderr
-
-
-def test_the_mark_in_the_terminal_of_an_app(monkeypatch):
-    """In the terminal of VS Code everything has the name of VS Code."""
-    lines = "\n".join([" 11 node x PSF_AGENT_MARK=m XPC_SERVICE_NAME=application.code.1.2 A=b", " 12 Browser PSF_AGENT_MARK=m XPC_SERVICE_NAME=application.web.3.4",
-                       " 13 node XPC_SERVICE_NAME=0 PSF_AGENT_MARK=m", " 14 node PSF_AGENT_MARK=other"])
-    monkeypatch.setattr(procs.os.path, "isdir", lambda _: False)
-    monkeypatch.setattr(procs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, lines, ""))
-    monkeypatch.setenv("XPC_SERVICE_NAME", "application.code.1.2")
-    assert procs._marked("m") == {11, 13}
 
 
 def test_no_commit_when_git_fails_in_the_check_for_secrets(busy, monkeypatch):

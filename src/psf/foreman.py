@@ -99,13 +99,14 @@ class Foreman:
         self._lease = None
         if self.durability is None:
             return
+        held = self.durability.lease(work_id) if take_dead else None
+        if held and owner_alive(held["owner"]) is False and not procs.wait_for_guards(held["owner"]):
+            raise GateError(f"the agent of the stopped run of {work_id} is still ending; try again in a minute")
         owner = owner_name()
         epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
         if epoch is None and take_dead:
             held = self.durability.lease(work_id)
             if held and owner_alive(held["owner"]) is False:
-                if not procs.wait_for_guards(held["owner"]):
-                    raise GateError(f"the agent of the stopped run of {work_id} is still ending; try again in a minute")
                 self.durability.expire(work_id, held["owner"], held["epoch"])
                 epoch = self.durability.claim(work_id, owner, ttl=LEASE_TTL_SECONDS)
                 if epoch is not None:
